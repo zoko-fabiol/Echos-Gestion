@@ -4,13 +4,42 @@ const path = require('path');
 const isDev = !app.isPackaged;
 let mainWindow;
 
+// Single Instance Lock
+const gotTheLock = app.requestSingleInstanceLock();
+
+if (!gotTheLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
+  });
+
+  app.whenReady().then(() => {
+    app.setAppUserModelId('com.echos.gestion');
+    createWindow();
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        createWindow();
+      }
+    });
+  });
+}
+
 function createWindow() {
+  const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 1024,
     minHeight: 768,
-    title: "Echo Gestion",
+    title: "Echo Gestion v2.0",
+    icon: iconPath,
+    show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
@@ -19,6 +48,10 @@ function createWindow() {
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  mainWindow.once('ready-to-show', () => {
+    mainWindow.show();
+  });
 
   // Autoriser les fenêtres popups pour l'authentification Microsoft & Firebase
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -36,6 +69,7 @@ function createWindow() {
           width: 600,
           height: 720,
           center: true,
+          icon: iconPath,
           webPreferences: {
             nodeIntegration: false,
             contextIsolation: true
@@ -58,12 +92,25 @@ function createWindow() {
   });
 }
 
-// Handler IPC pour la connexion Microsoft dans Electron
+// IPC Handlers
+ipcMain.handle('get-app-version', () => app.getVersion());
+
+ipcMain.handle('clear-app-cache', async () => {
+  if (mainWindow) {
+    await mainWindow.webContents.session.clearCache();
+    await mainWindow.webContents.session.clearStorageData();
+    return { success: true };
+  }
+  return { success: false };
+});
+
+// Handler IPC pour la connexion Microsoft SSO dans Electron
 ipcMain.handle('microsoft-login', async () => {
   return new Promise((resolve) => {
     const tenantId = "d64f809a-e0da-4724-abb6-6f2aac3bdef9";
     const redirectUri = encodeURIComponent("https://echo-gestion-d2fd2.firebaseapp.com/__/auth/handler");
     const authUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize?client_id=1:959654285593:web:8920fd9218b866150d3588&response_type=id_token+token&redirect_uri=${redirectUri}&scope=openid+email+profile+User.Read&response_mode=fragment&prompt=select_account`;
+    const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
     const authWindow = new BrowserWindow({
       width: 600,
@@ -71,6 +118,7 @@ ipcMain.handle('microsoft-login', async () => {
       show: true,
       autoHideMenuBar: true,
       title: "Connexion Microsoft - Echo Gestion",
+      icon: iconPath,
       webPreferences: {
         nodeIntegration: false,
         contextIsolation: true
@@ -101,16 +149,6 @@ ipcMain.handle('microsoft-login', async () => {
         resolve({ error: 'La fenêtre de connexion Microsoft a été fermée.' });
       }
     });
-  });
-});
-
-app.whenReady().then(() => {
-  createWindow();
-
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createWindow();
-    }
   });
 });
 

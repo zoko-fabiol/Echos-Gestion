@@ -64,7 +64,9 @@
     "files": [
       "dist/**/*",
       "main.cjs",
-      "preload.js"
+      "preload.js",
+      "assets/icon.png",
+      "assets/icon.ico"
     ],
     "extraMetadata": {
       "main": "main.cjs"
@@ -72,7 +74,7 @@
     "asar": true,
     "nodeGypRebuild": false,
     "win": {
-      "icon": "assets/icon.png",
+      "icon": "assets/icon.ico",
       "target": [
         {
           "target": "nsis",
