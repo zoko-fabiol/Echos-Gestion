@@ -54,6 +54,17 @@ export interface SecuritySettings {
   inactivityDelay: number; // in minutes
 }
 
+export interface SavedUserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  photoURL?: string | null;
+  role: 'admin' | 'user' | 'lecteur';
+  pinHash?: string;
+  pinEnabled?: boolean;
+  lastLoginAt: number;
+}
+
 interface AuthContextType {
   currentUser: UserAccount | null;
   isLoggedIn: boolean;
@@ -63,6 +74,11 @@ interface AuthContextType {
   isOnline: boolean;
   securitySettings: SecuritySettings;
   loginLoading: boolean;
+  savedProfiles: SavedUserProfile[];
+  showAccountSelector: boolean;
+  setShowAccountSelector: (show: boolean) => void;
+  switchAccount: (uid: string, pin?: string) => Promise<{ success: boolean; error?: string }>;
+  removeSavedProfile: (uid: string) => void;
   loginWithEmail: (email: string, password: string) => Promise<void>;
   loginWithMicrosoft: () => Promise<void>;
   verifyEmailPin: (pin: string) => Promise<boolean>;
@@ -90,6 +106,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAppLocked, setIsAppLocked] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [loginLoading, setLoginLoading] = useState(false);
+
+  // Multi-User Saved Profiles State
+  const [savedProfiles, setSavedProfiles] = useState<SavedUserProfile[]>(() => {
+    try {
+      const raw = localStorage.getItem('echo_saved_user_profiles');
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const [showAccountSelector, setShowAccountSelector] = useState<boolean>(false);
 
   const [securitySettings, setSecuritySettings] = useState<SecuritySettings>({
     pinEnabled: false,
@@ -124,6 +152,90 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, []);
 
+  // Update or register user profile in saved profiles list (Max 5)
+  const updateSavedProfiles = (user: UserAccount) => {
+    setSavedProfiles(prev => {
+      const filtered = prev.filter(p => p.uid !== user.uid);
+      const updatedItem: SavedUserProfile = {
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName || user.email.split('@')[0],
+        photoURL: user.photoURL,
+        role: user.role,
+        pinHash: user.pinHash,
+        pinEnabled: user.pinEnabled,
+        lastLoginAt: Date.now()
+      };
+      // Keep up to 5 profiles, sorted by most recent login
+      const newList = [updatedItem, ...filtered].slice(0, 5);
+      localStorage.setItem('echo_saved_user_profiles', JSON.stringify(newList));
+      return newList;
+    });
+  };
+
+  const removeSavedProfile = (targetUid: string) => {
+    setSavedProfiles(prev => {
+      const updated = prev.filter(p => p.uid !== targetUid);
+      localStorage.setItem('echo_saved_user_profiles', JSON.stringify(updated));
+      return updated;
+    });
+    if (currentUser?.uid === targetUid) {
+      logout();
+    }
+  };
+
+  const switchAccount = async (targetUid: string, pin?: string): Promise<{ success: boolean; error?: string }> => {
+    const profile = savedProfiles.find(p => p.uid === targetUid);
+    if (!profile) return { success: false, error: 'Profil introuvable sur cet appareil.' };
+
+    if (profile.pinEnabled && profile.pinHash) {
+      if (!pin) return { success: false, error: 'Un code PIN est requis pour ce compte.' };
+      const computedHash = await hashString(pin);
+      if (computedHash !== profile.pinHash) {
+        return { success: false, error: 'Code PIN incorrect.' };
+      }
+    }
+
+    // Retrieve account details
+    let fullUser = await db.userAccounts.get(targetUid);
+    if (!fullUser && isOnline) {
+      try {
+        const docSnap = await getDoc(doc(firestore, 'userAccounts', targetUid));
+        if (docSnap.exists()) fullUser = docSnap.data() as UserAccount;
+      } catch (err) {}
+    }
+
+    if (!fullUser) {
+      fullUser = {
+        uid: profile.uid,
+        email: profile.email,
+        displayName: profile.displayName,
+        photoURL: profile.photoURL,
+        role: profile.role,
+        status: 'active',
+        pinHash: profile.pinHash,
+        pinEnabled: profile.pinEnabled,
+        createdAt: Date.now()
+      };
+    }
+
+    setCurrentUser(fullUser);
+    setIsLoggedIn(true);
+    setIsAppLocked(false);
+    setShowAccountSelector(false);
+
+    if (fullUser.pinHash) {
+      setSecuritySettings(prev => ({ ...prev, pinHash: fullUser.pinHash!, pinEnabled: !!fullUser.pinEnabled }));
+    }
+
+    updateSavedProfiles(fullUser);
+    localStorage.setItem('stock_expert_user_session', JSON.stringify(fullUser));
+
+    touchActivity();
+    resetInactivityTimer();
+    return { success: true };
+  };
+
   // Sync state to local storage when changed
   const saveSecuritySettings = (newSettings: Partial<SecuritySettings>) => {
     setSecuritySettings(prev => {
@@ -134,7 +246,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const saveSecurityPin = async (pin: string) => {
+    if (!currentUser) return;
     const pinHash = await hashString(pin);
+    const updatedUser: UserAccount = {
+      ...currentUser,
+      pinHash,
+      pinEnabled: true,
+      updatedAt: Date.now()
+    };
+
+    await db.userAccounts.put(updatedUser);
+    if (isOnline) {
+      try {
+        await setDoc(doc(firestore, 'userAccounts', currentUser.uid), {
+          pinHash,
+          pinEnabled: true,
+          updatedAt: Date.now()
+        }, { merge: true });
+      } catch (e) {}
+    }
+
+    setCurrentUser(updatedUser);
+    setSecuritySettings(prev => ({ ...prev, pinHash, pinEnabled: true }));
+    updateSavedProfiles(updatedUser);
     saveSecuritySettings({ pinHash, pinEnabled: true });
   };
 
@@ -388,6 +522,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await db.userAccounts.put(userProfile);
           setCurrentUser(userProfile);
           setIsLoggedIn(true);
+          setShowAccountSelector(false);
+          updateSavedProfiles(userProfile);
           localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
           startRealtimeSync();
         } catch (authErr: any) {
@@ -451,6 +587,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Successful Offline Login
         setCurrentUser(profile);
         setIsLoggedIn(true);
+        setShowAccountSelector(false);
+        updateSavedProfiles(profile);
         localStorage.setItem('stock_expert_user_session', JSON.stringify(profile));
       }
 
@@ -570,6 +708,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await db.userAccounts.put(userProfile);
       setCurrentUser(userProfile);
       setIsLoggedIn(true);
+      setShowAccountSelector(false);
+      updateSavedProfiles(userProfile);
       localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
       startRealtimeSync();
 
@@ -719,6 +859,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isOnline,
         securitySettings,
         loginLoading,
+        savedProfiles,
+        showAccountSelector,
+        setShowAccountSelector,
+        switchAccount,
+        removeSavedProfile,
         loginWithEmail,
         loginWithMicrosoft,
         verifyEmailPin,

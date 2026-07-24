@@ -17,7 +17,7 @@ interface LayoutProps {
 }
 
 export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) => {
-  const { currentUser, logout, isOnline, hasAccess } = useAuth();
+  const { currentUser, logout, isOnline, hasAccess, setShowAccountSelector } = useAuth();
   
   // Initialize backup check hook
   useBackupScheduler();
@@ -197,13 +197,23 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
           </div>
           
           {!sidebarCollapsed && (
-            <button 
-              onClick={logout}
-              className="w-full py-2 bg-slate-50 hover:bg-red-50 hover:text-red-600 dark:bg-slate-800/50 dark:hover:bg-red-950/20 dark:hover:text-red-400 text-slate-600 dark:text-slate-400 text-xs font-semibold rounded-xl transition-all duration-200 flex items-center justify-center gap-2 border border-slate-200/50 dark:border-slate-700/30"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Se déconnecter
-            </button>
+            <div className="flex flex-col gap-1.5">
+              <button 
+                type="button"
+                onClick={() => setShowAccountSelector(true)}
+                className="w-full py-1.5 px-2 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-xs font-semibold rounded-lg transition-all duration-200 flex items-center justify-center gap-1.5 border border-emerald-500/20"
+              >
+                <Users className="w-3.5 h-3.5" />
+                <span>Changer de compte</span>
+              </button>
+              <button 
+                onClick={logout}
+                className="w-full py-1.5 px-2 bg-slate-50 hover:bg-red-50 hover:text-red-600 dark:bg-slate-800/50 dark:hover:bg-red-950/20 dark:hover:text-red-400 text-slate-600 dark:text-slate-400 text-xs font-semibold rounded-lg transition-all duration-200 flex items-center justify-center gap-1.5 border border-slate-200/50 dark:border-slate-700/30"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Se déconnecter</span>
+              </button>
+            </div>
           )}
         </div>
       </aside>

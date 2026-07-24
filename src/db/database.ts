@@ -167,10 +167,13 @@ export interface UserAccount {
   uid: string;
   email: string;
   displayName?: string | null;
+  photoURL?: string | null;
   role: 'admin' | 'user' | 'lecteur';
   status: 'active' | 'inactive';
   hashedToken?: string;
   lastEmailVerificationCheck?: number;
+  pinHash?: string;
+  pinEnabled?: boolean;
   createdAt?: number;
   updatedAt?: number;
   permissions?: UserPermissions;

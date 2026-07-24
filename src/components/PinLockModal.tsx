@@ -1,12 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Lock, Delete } from 'lucide-react';
+import { Lock, Delete, Users } from 'lucide-react';
 import { showToast } from './ui/Toast';
 import { useLockBodyScroll } from '../hooks/useLockBodyScroll';
 import { AppLogo } from './AppLogo';
 
 export const PinLockModal: React.FC = () => {
-  const { isAppLocked, unlockApp, logout } = useAuth();
+  const { isAppLocked, unlockApp, logout, savedProfiles, setShowAccountSelector } = useAuth();
   useLockBodyScroll(isAppLocked);
 
   const [digits, setDigits] = useState<string[]>(['', '', '', '']);
@@ -107,7 +107,20 @@ export const PinLockModal: React.FC = () => {
         </div>
 
         <h1 className="text-2xl font-bold text-slate-100 mb-2">Session verrouillée</h1>
-        <p className="text-slate-400 text-sm mb-8">Veuillez saisir votre code PIN à 4 chiffres</p>
+        <p className="text-slate-400 text-sm mb-4">Veuillez saisir votre code PIN à 4 chiffres</p>
+
+        {savedProfiles.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setShowAccountSelector(true);
+            }}
+            className="mb-6 inline-flex items-center space-x-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-1.5 rounded-full border border-emerald-500/30 transition-all duration-150"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Changer de compte ({savedProfiles.length})</span>
+          </button>
+        )}
 
         {/* PIN Indicators */}
         <div className="flex gap-4 mb-10">

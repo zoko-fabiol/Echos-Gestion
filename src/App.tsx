@@ -5,6 +5,7 @@ import { ToastContainer, showToast } from './components/ui/Toast';
 import { PinLockModal } from './components/PinLockModal';
 import { PinVerifyModal } from './components/PinVerifyModal';
 import { PinSetupModal } from './components/PinSetupModal';
+import { AccountSelectorModal } from './components/AccountSelectorModal';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, Product } from './db/database';
 import { THEME_COLOR_KEY, DEFAULT_THEME_COLOR } from './config/constants';
@@ -34,7 +35,11 @@ import { getObjectHash, syncUp } from './services/syncEngine';
 import { App as CapApp } from '@capacitor/app';
 
 const AppContent: React.FC = () => {
-  const { isLoggedIn, emailVerificationRequired, hasAccess, authLoading } = useAuth();
+  const { 
+    isLoggedIn, emailVerificationRequired, hasAccess, authLoading,
+    savedProfiles, showAccountSelector, setShowAccountSelector, logout
+  } = useAuth();
+  const [forceLoginView, setForceLoginView] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [cart, setCart] = useState<(Product & { qty: number })[]>([]);
   const [dbLoading, setDbLoading] = useState(true);
@@ -465,6 +470,15 @@ const AppContent: React.FC = () => {
   }
 
   if (!isLoggedIn) {
+    if (savedProfiles.length > 0 && !forceLoginView) {
+      return (
+        <>
+          <AccountSelectorModal onAddNewAccount={() => setForceLoginView(true)} />
+          <ToastContainer />
+        </>
+      );
+    }
+
     if (emailVerificationRequired) {
       return (
         <>
@@ -477,6 +491,15 @@ const AppContent: React.FC = () => {
     return (
       <>
         <Login />
+        {savedProfiles.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setForceLoginView(false)}
+            className="fixed top-4 right-4 z-50 text-xs px-3.5 py-2 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold shadow-lg transition-all"
+          >
+            ← Comptes enregistrés ({savedProfiles.length})
+          </button>
+        )}
         <ToastContainer />
       </>
     );
@@ -504,6 +527,9 @@ const AppContent: React.FC = () => {
       {renderActivePage()}
       
       {/* Absolute Overlays */}
+      {showAccountSelector && (
+        <AccountSelectorModal onAddNewAccount={() => { setShowAccountSelector(false); logout(); }} />
+      )}
       <AICopilotChat />
       <PinLockModal />
       <PinVerifyModal />
