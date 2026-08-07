@@ -9,7 +9,7 @@ import {
 import { showToast } from '../components/ui/Toast';
 import { COMPANY_KEY, LOGO_KEY, DEFAULT_COMPANY_INFO } from '../config/constants';
 import { generateInvoicePDF, generateDeliveryPDF } from '../services/pdfGenerator';
-import { syncUp } from '../services/syncEngine';
+import { syncUpImmediate } from '../services/syncEngine';
 import { logAction } from '../services/logService';
 
 interface CaisseProps {
@@ -200,7 +200,7 @@ export const Caisse: React.FC<CaisseProps> = ({
       setClientPhone('');
       
       // Auto-push in background
-      syncUp().catch(err => console.warn('Syncup after POS validation failed', err));
+      syncUpImmediate().catch(err => console.warn('Syncup after POS validation failed', err));
 
     } catch (err: any) {
       showToast(`Erreur de validation: ${err.message}`, 'error');

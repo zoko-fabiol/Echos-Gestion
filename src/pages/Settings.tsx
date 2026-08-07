@@ -12,11 +12,31 @@ import {
   DEFAULT_COMPANY_INFO, CompanyInfo 
 } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
-import { syncUp, getLatestOdooSyncLog } from '../services/syncEngine';
+import { syncUp, syncUpImmediate, getLatestOdooSyncLog, getSyncTelemetrySnapshot } from '../services/syncEngine';
 import { backupToJSON, restoreFromJSON, importEmployeesFromCSV } from '../services/backupService';
 
 export const SettingsPage: React.FC = () => {
   const { currentUser, securitySettings, saveSecuritySettings, saveSecurityPin } = useAuth();
+
+  const getFriendlySyncError = (err: any): string => {
+    const message = String(err?.message || '').toLowerCase();
+    const code = String(err?.code || '').toLowerCase();
+
+    if (message.includes('aucune connexion internet')) {
+      return 'Aucune connexion Internet. Vérifiez le réseau puis réessayez.';
+    }
+
+    if (
+      message.includes('aucun utilisateur firebase connecté') ||
+      message.includes('synchronisation impossible: aucun utilisateur firebase connecté') ||
+      code.includes('unauthenticated') ||
+      code.includes('permission-denied')
+    ) {
+      return 'Session Firebase expirée ou non connectée. Déconnectez-vous puis reconnectez-vous.';
+    }
+
+    return err?.message || 'Problème de synchronisation avec Firebase.';
+  };
   
   // Settings loaded from DB
   const logoRecord = useLiveQuery(() => db.appSettings.get(LOGO_KEY));
@@ -24,10 +44,13 @@ export const SettingsPage: React.FC = () => {
   const companyRecord = useLiveQuery(() => db.appSettings.get(COMPANY_KEY));
   const glassEnabledRecord = useLiveQuery(() => db.appSettings.get('theme_glass_enabled'));
   const glassOpacityRecord = useLiveQuery(() => db.appSettings.get('theme_glass_opacity'));
+  const syncQueueCount = useLiveQuery(() => db.syncQueue.count()) || 0;
 
   // Odoo Logs State
   const [odooLog, setOdooLog] = useState<any | null>(null);
   const [loadingLog, setLoadingLog] = useState(false);
+  const [syncingManual, setSyncingManual] = useState(false);
+  const [syncTelemetry, setSyncTelemetry] = useState(getSyncTelemetrySnapshot());
 
   // Form states - Branding
   const [brandColor, setBrandColor] = useState(DEFAULT_THEME_COLOR);
@@ -91,6 +114,26 @@ export const SettingsPage: React.FC = () => {
   useEffect(() => {
     fetchOdooLogs();
   }, []);
+
+  useEffect(() => {
+    const refreshTelemetry = () => setSyncTelemetry(getSyncTelemetrySnapshot());
+    refreshTelemetry();
+    const timer = window.setInterval(refreshTelemetry, 10000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const handleForceSync = async () => {
+    setSyncingManual(true);
+    try {
+      await syncUpImmediate();
+      setSyncTelemetry(getSyncTelemetrySnapshot());
+      showToast('Synchronisation vers Firebase effectuée avec succès !', 'success');
+    } catch (err: any) {
+      showToast(`Échec de la synchronisation: ${getFriendlySyncError(err)}`, 'error');
+    } finally {
+      setSyncingManual(false);
+    }
+  };
 
   // --- BRANDING ACTIONS ---
 
@@ -318,6 +361,42 @@ export const SettingsPage: React.FC = () => {
 
       {/* 2. SECURITY LOCK & ODOO BRIDGE LOGS */}
       <div className="flex flex-col gap-6">
+
+        {/* Sync Metrics */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl shadow-sm flex flex-col gap-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Database className="w-5.5 h-5.5 text-brand" />
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white">Statut de synchro</h3>
+                <p className="text-xs text-slate-400">Indicateurs instantanés de Firebase</p>
+              </div>
+            </div>
+            <div className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${syncQueueCount > 0 ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'}`}>
+              {syncQueueCount > 0 ? 'En attente' : 'À jour'}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80">
+              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">File locale</div>
+              <div className="font-bold text-slate-800 dark:text-white">{syncQueueCount} élément(s)</div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80">
+              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Dernier push</div>
+              <div className="font-bold text-slate-800 dark:text-white">
+                {syncTelemetry.lastPushAt ? new Date(syncTelemetry.lastPushAt).toLocaleString('fr-FR') : 'Jamais'}
+              </div>
+              <div className="text-2xs text-slate-400 mt-1">{syncTelemetry.lastPushCount} modification(s) envoyée(s)</div>
+            </div>
+            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80 sm:col-span-2">
+              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Dernier pull</div>
+              <div className="font-bold text-slate-800 dark:text-white">
+                {syncTelemetry.lastPullAt ? new Date(syncTelemetry.lastPullAt).toLocaleString('fr-FR') : 'Jamais'}
+              </div>
+            </div>
+          </div>
+        </div>
         
         {/* Security Lock configurations */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl shadow-sm flex flex-col gap-4">
@@ -446,6 +525,7 @@ export const SettingsPage: React.FC = () => {
             )}
           </div>
         </div>
+
       </div>
 
     </div>

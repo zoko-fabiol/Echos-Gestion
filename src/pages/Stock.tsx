@@ -10,16 +10,18 @@ import {
 import { CATEGORIES_PRODUITS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
 import { read, utils } from 'xlsx';
-import { syncUp } from '../services/syncEngine';
+import { syncUpImmediate } from '../services/syncEngine';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
 import { logAction } from '../services/logService';
+import { useBatchMode } from '../hooks/useBatchMode';
 // --- INVENTORY STOCK PAGE ---
 
 
 export const Stock: React.FC = () => {
   const { hasAccess } = useAuth();
+  const [isBatchMode, toggleBatchMode] = useBatchMode();
   
   const products = useLiveQuery(() => db.inventory.toArray()) || [];
 
@@ -163,6 +165,7 @@ export const Stock: React.FC = () => {
       await db.inventory.put(payload);
       await logAction('update', 'stock', `Produit '${payload.name}' mis à jour (Stock: ${payload.stock}, Prix: ${payload.salePrice} F)`, payload.id);
       showToast('Produit mis à jour dans l\'inventaire.', 'success');
+      setShowModal(false);
     } else {
       // Check duplicate
       const dup = products.some(p => p.name.toUpperCase() === payload.name.toUpperCase());
@@ -172,11 +175,27 @@ export const Stock: React.FC = () => {
       }
       await db.inventory.add(payload);
       await logAction('create', 'stock', `Nouveau produit '${payload.name}' créé (Stock: ${payload.stock}, Prix: ${payload.salePrice} F)`, payload.id);
-      showToast('Nouveau produit inséré.', 'success');
+      
+      if (isBatchMode) {
+        showToast('Nouveau produit inséré (Saisie à la chaîne).', 'success');
+        setFormName('');
+        setFormStock(0);
+        setFormPurchasePrice(0);
+        setFormSalePrice(0);
+        setTimeout(() => {
+          const input = document.getElementById('prodName') as HTMLInputElement;
+          if (input) {
+            input.focus();
+            input.select();
+          }
+        }, 100);
+      } else {
+        showToast('Nouveau produit inséré.', 'success');
+        setShowModal(false);
+      }
     }
 
-    setShowModal(false);
-    syncUp().catch(err => console.warn('POS background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
   };
 
   const deleteProduct = async (id: number) => {
@@ -189,7 +208,7 @@ export const Stock: React.FC = () => {
       await db.inventory.delete(id);
       await logAction('delete', 'stock', `Produit '${prod?.name || id}' supprimé du stock`, id);
       showToast('Produit supprimé.', 'success');
-      syncUp().catch(err => console.warn('POS background sync failed', err));
+      syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
     }
   };
 
@@ -202,7 +221,7 @@ export const Stock: React.FC = () => {
     await db.inventory.update(p.id, { stock: newStock });
     await logAction('update', 'stock', `Stock ajusté de ${delta > 0 ? '+' : ''}${delta} pour '${p.name}' (Nouveau stock: ${newStock})`, p.id);
     showToast(`Stock ajusté pour ${p.name} : ${newStock}`, 'success');
-    syncUp().catch(err => console.warn('POS background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
   };
 
   const { exportInventoryPDF, exportInventoryXLSX } = useExports();
@@ -285,7 +304,7 @@ export const Stock: React.FC = () => {
         if (addedCount > 0) {
           await logAction('create', 'stock', `Importation Excel : ${addedCount} produit(s) importé(s)/mis à jour`);
           showToast(`${addedCount} produits importés/mis à jour.`, 'success');
-          syncUp().catch(err => console.warn('POS background sync failed', err));
+          syncUpImmediate().catch((err: any) => console.warn('POS background sync failed', err));
         }
       } catch (err) {
         showToast('Erreur lors du traitement Excel.', 'error');
@@ -598,6 +617,9 @@ export const Stock: React.FC = () => {
         onClose={() => setShowModal(false)}
         title={modalMode === 'create' ? 'Ajouter un Produit' : 'Modifier le Produit'}
         size="lg"
+        showBatchToggle={modalMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
             {/* Form */}
             <form onSubmit={saveProduct} className="p-6 flex flex-col gap-4">

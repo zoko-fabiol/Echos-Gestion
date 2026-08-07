@@ -190,6 +190,16 @@ export interface ActionLog {
   targetId?: string;
 }
 
+export interface SyncQueueItem {
+  key: string; // `${tableName}:${docId}`
+  tableName: string;
+  docId: string;
+  op: 'upsert' | 'delete';
+  enqueuedAt: number;
+  attempts?: number;
+  lastError?: string;
+}
+
 // --- DEXIE CLASS DEFINITION ---
 
 export class StockExpertDB extends Dexie {
@@ -206,6 +216,7 @@ export class StockExpertDB extends Dexie {
   rhAppData!: Table<RhAppData, string>;
   userAccounts!: Table<UserAccount, string>;
   actionLogs!: Table<ActionLog, string>;
+  syncQueue!: Table<SyncQueueItem, string>;
 
   constructor() {
     super('StockExpertDB');
@@ -223,6 +234,23 @@ export class StockExpertDB extends Dexie {
       rhAppData: '&key',
       userAccounts: '&uid, email, role, status',
       actionLogs: '&id, timestamp, userEmail, action, tabId'
+    });
+
+    this.version(4).stores({
+      inventory: '&id, name, category, type',
+      dailyRecords: '&id, date, clientName',
+      expenses: '&id, date',
+      clients: '&id, name',
+      suppliers: '&id, name',
+      quotes: '&id, id, clientName, date',
+      income: '&id, date',
+      productions: '&id, date',
+      rawMaterials: '&id, date',
+      appSettings: '&key, timestamp',
+      rhAppData: '&key',
+      userAccounts: '&uid, email, role, status',
+      actionLogs: '&id, timestamp, userEmail, action, tabId',
+      syncQueue: '&key, tableName, enqueuedAt, op'
     });
   }
 }

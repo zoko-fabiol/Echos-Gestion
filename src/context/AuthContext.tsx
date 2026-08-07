@@ -11,16 +11,26 @@ import {
 import { doc, getDoc, setDoc, collection, addDoc, getDocs } from 'firebase/firestore';
 import { auth, firestore, getMicrosoftProvider, ALLOWED_EMAIL_DOMAINS, MICROSOFT_TENANT_ID } from '../config/firebase';
 import { db, UserAccount } from '../db/database';
-import { startRealtimeSync, stopRealtimeSync, syncDown } from '../services/syncEngine';
+import { startRealtimeSync, stopRealtimeSync, syncDown, clearSyncHashes } from '../services/syncEngine';
 
 // --- SHA-256 SECURE OFFLINE HELPER ---
 
 export async function hashString(str: string): Promise<string> {
   const encoder = new TextEncoder();
   const data = encoder.encode(str);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Fallback deterministic hash for environments where WebCrypto is unavailable.
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) - hash) + str.charCodeAt(i);
+    hash |= 0;
+  }
+  return `fallback_${Math.abs(hash).toString(16)}`;
 }
 
 // ... (keep rest)
@@ -231,6 +241,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updateSavedProfiles(fullUser);
     localStorage.setItem('stock_expert_user_session', JSON.stringify(fullUser));
 
+    // Restart real-time sync for the new account context
+    // Clear old account's sync hashes first so the new syncDown applies all remote data correctly
+    stopRealtimeSync();
+    clearSyncHashes();
+    try {
+      await syncDown();
+    } catch (e) {
+      console.warn('[Auth] switchAccount syncDown failed', e);
+    }
+    startRealtimeSync();
+
     touchActivity();
     resetInactivityTimer();
     return { success: true };
@@ -246,7 +267,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const saveSecurityPin = async (pin: string) => {
-    if (!currentUser) return;
+    if (!currentUser) {
+      throw new Error('Impossible de configurer le PIN sans utilisateur connecté.');
+    }
     const pinHash = await hashString(pin);
     const updatedUser: UserAccount = {
       ...currentUser,
@@ -808,6 +831,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem('stock_expert_user_session');
     
     stopRealtimeSync();
+    // Purge all sync hashes so next account login gets fresh Firestore data
+    clearSyncHashes();
     
     try {
       await signOut(auth);

@@ -1,7 +1,9 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, shell } = require('electron');
 const path = require('path');
 
 const isDev = !app.isPackaged;
+const rendererDevUrl = process.env.ELECTRON_START_URL || 'http://localhost:5173';
+const allowDevTools = process.env.ELECTRON_DEBUG === '1';
 let mainWindow;
 
 // Single Instance Lock
@@ -31,13 +33,14 @@ if (!gotTheLock) {
 
 function createWindow() {
   const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
+  const appVersion = app.getVersion();
 
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
     minWidth: 1024,
     minHeight: 768,
-    title: "Echo Gestion v2.0",
+    title: `Echo Gestion v${appVersion}`,
     icon: iconPath,
     show: false,
     webPreferences: {
@@ -55,6 +58,19 @@ function createWindow() {
 
   // Autoriser les fenêtres popups pour l'authentification Microsoft & Firebase
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith('http://') || url.startsWith('https://')) {
+      if (
+        !url.includes('login.microsoftonline.com') &&
+        !url.includes('echo-gestion-d2fd2.firebaseapp.com') &&
+        !url.includes('microsoft.com') &&
+        !url.includes('live.com') &&
+        !url.includes('microsoftonline.com')
+      ) {
+        shell.openExternal(url).catch(() => {});
+        return { action: 'deny' };
+      }
+    }
+
     if (
       url.includes('login.microsoftonline.com') ||
       url.includes('echo-gestion-d2fd2.firebaseapp.com') ||
@@ -80,9 +96,19 @@ function createWindow() {
     return { action: 'deny' };
   });
 
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!mainWindow) return;
+    const current = mainWindow.webContents.getURL();
+    if (url !== current) {
+      event.preventDefault();
+    }
+  });
+
   if (isDev) {
-    mainWindow.loadURL('http://localhost:5173');
-    mainWindow.webContents.openDevTools();
+    mainWindow.loadURL(rendererDevUrl);
+    if (allowDevTools) {
+      mainWindow.webContents.openDevTools({ mode: 'detach' });
+    }
   } else {
     mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
   }

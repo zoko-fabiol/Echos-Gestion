@@ -32,7 +32,7 @@ export const PinSetupModal: React.FC = () => {
       await saveSecurityPin(pin);
       showToast('Code PIN configuré avec succès !', 'success');
     } catch (err: any) {
-      showToast('Erreur lors de la configuration du code PIN.', 'error');
+      showToast(err?.message || 'Erreur lors de la configuration du code PIN.', 'error');
     } finally {
       setLoading(false);
     }

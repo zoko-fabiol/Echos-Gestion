@@ -14,12 +14,15 @@ import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { ExportPersonnelModal } from '../components/ExportPersonnelModal';
 import { Modal } from '../components/ui/Modal';
+import { useBatchMode } from '../hooks/useBatchMode';
+import { syncUpImmediate } from '../services/syncEngine';
 
 
 // --- EMPLOYEES COMPONENT ---
 
 export const Employees: React.FC = () => {
   const { hasAccess } = useAuth();
+  const [isBatchMode, toggleBatchMode] = useBatchMode();
   const rhData = useLiveQuery(() => db.rhAppData.get('rh_app_data'));
   
   const employees = rhData?.value?.employees || [];
@@ -138,7 +141,21 @@ export const Employees: React.FC = () => {
     };
 
     await db.rhAppData.put({ key: 'rh_app_data', value });
-    setShowModal(false);
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    
+    if (modalMode === 'create' && isBatchMode) {
+      showToast('Employé ajouté avec succès (Saisie à la chaîne).', 'success');
+      setFormNom('');
+      setFormPrenom('');
+      setFormContact('');
+      setFormSalaireBase(0);
+      setTimeout(() => {
+        const el = document.getElementById('emp-nom') as HTMLInputElement;
+        if (el) el.focus();
+      }, 100);
+    } else {
+      setShowModal(false);
+    }
     
     // Broadcast status change for synchronization
     window.dispatchEvent(new CustomEvent('sync-status-change', { detail: { status: 'syncing' } }));
@@ -161,6 +178,7 @@ export const Employees: React.FC = () => {
         visibleSundays
       };
       await db.rhAppData.put({ key: 'rh_app_data', value });
+      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
       showToast('Employé supprimé.', 'success');
     }
   };
@@ -515,6 +533,9 @@ export const Employees: React.FC = () => {
         onClose={() => setShowModal(false)}
         title={modalMode === 'create' ? 'Ajouter un employé' : 'Modifier le profil'}
         size="lg"
+        showBatchToggle={modalMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
             <form onSubmit={saveEmployee} className="p-6 flex flex-col gap-4">
 
@@ -523,6 +544,7 @@ export const Employees: React.FC = () => {
                 <div>
                   <label className="form-label">Nom <span className="text-red-500">*</span></label>
                   <input
+                    id="emp-nom"
                     type="text"
                     required
                     value={formNom}

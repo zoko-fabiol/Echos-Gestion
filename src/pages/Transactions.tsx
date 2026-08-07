@@ -7,12 +7,13 @@ import {
   Save, TrendingUp, TrendingDown, ArrowRightLeft, 
   Calendar, DollarSign, Eye, Printer
 } from 'lucide-react';
-import { CATEGORIES_DEPENSES } from '../config/constants';
+import { CATEGORIES_DEPENSES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
-import { syncUp } from '../services/syncEngine';
+import { syncUpImmediate } from '../services/syncEngine';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
+import { useBatchMode } from '../hooks/useBatchMode';
 import { exportDailyReportPDF } from '../utils/exportPDF';
 import { getItemYearAndMonth } from '../utils/exportHelpers';
 
@@ -21,6 +22,7 @@ import { getItemYearAndMonth } from '../utils/exportHelpers';
 
 export const Transactions: React.FC = () => {
   const { hasAccess } = useAuth();
+  const [isBatchMode, toggleBatchMode] = useBatchMode();
   
   // Tables
   const expenses = useLiveQuery(() => db.expenses.toArray()) || [];
@@ -30,6 +32,18 @@ export const Transactions: React.FC = () => {
   const clients = useLiveQuery(() => db.clients.toArray()) || [];
   const dailyRecords = useLiveQuery(() => db.dailyRecords.toArray()) || [];
   const quotes = useLiveQuery(() => db.quotes.toArray()) || [];
+
+  // Extract unique expense categories dynamically from database (expenses) & default list
+  const dbExpenseCategories = useMemo(() => {
+    const unique = new Set<string>();
+    expenses.forEach(e => {
+      if (e.category && e.category.trim()) {
+        unique.add(e.category.trim());
+      }
+    });
+    CATEGORIES_DEPENSES.forEach(cat => unique.add(cat));
+    return Array.from(unique);
+  }, [expenses]);
 
   // Tabs: 'expense' | 'income' | 'partners'
   const [activeTab, setActiveTab] = useState<'expense' | 'income' | 'partners'>('expense');
@@ -147,7 +161,7 @@ export const Transactions: React.FC = () => {
     setSelectedExpense(null);
     setExpDate(new Date().toISOString().split('T')[0]);
     setExpAmount(0);
-    setExpCategory(CATEGORIES_DEPENSES[0] || 'Divers');
+    setExpCategory(dbExpenseCategories[0] || 'Divers');
     setExpDesc('');
     setExpType('general');
     setExpProdName('');
@@ -229,9 +243,26 @@ export const Transactions: React.FC = () => {
     }
 
     await db.expenses.put(payload);
-    showToast('Dépense enregistrée.', 'success');
-    setShowExpenseModal(false);
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+
+    if (expenseMode === 'create' && isBatchMode) {
+      showToast('Dépense enregistrée (Saisie à la chaîne).', 'success');
+      setExpAmount(0);
+      setExpPaidAmount(0);
+      setExpDesc('');
+      setExpSupplier('');
+      setExpProdName('');
+      setTimeout(() => {
+        const el = document.getElementById('expense-amount') as HTMLInputElement;
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      }, 100);
+    } else {
+      showToast('Dépense enregistrée.', 'success');
+      setShowExpenseModal(false);
+    }
   };
 
   const deleteExpense = async (id: number) => {
@@ -242,7 +273,7 @@ export const Transactions: React.FC = () => {
     if (confirm('Voulez-vous supprimer cette dépense ?')) {
       await db.expenses.delete(id);
       showToast('Dépense supprimée.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
+      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -295,9 +326,23 @@ export const Transactions: React.FC = () => {
     };
 
     await db.income.put(payload);
-    showToast('Rentré d\'argent enregistrée.', 'success');
-    setShowIncomeModal(false);
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+
+    if (incomeMode === 'create' && isBatchMode) {
+      showToast('Rentrée d\'argent enregistrée (Saisie à la chaîne).', 'success');
+      setIncAmount(0);
+      setIncDesc('');
+      setTimeout(() => {
+        const el = document.getElementById('income-amount') as HTMLInputElement;
+        if (el) {
+          el.focus();
+          el.select();
+        }
+      }, 100);
+    } else {
+      showToast('Rentré d\'argent enregistrée.', 'success');
+      setShowIncomeModal(false);
+    }
   };
 
   const deleteIncome = async (id: number) => {
@@ -308,7 +353,7 @@ export const Transactions: React.FC = () => {
     if (confirm('Voulez-vous supprimer cette rentrée d\'argent ?')) {
       await db.income.delete(id);
       showToast('Rentrée d\'argent supprimée.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
+      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -356,8 +401,19 @@ export const Transactions: React.FC = () => {
     }
 
     showToast(`Partenaire ${partnerType === 'client' ? 'Client' : 'Fournisseur'} sauvegardé.`, 'success');
-    setShowPartnerModal(false);
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+
+    if (partnerMode === 'create' && isBatchMode) {
+      setPartnerName('');
+      setPartnerContact('');
+      setPartnerPhone('');
+      setTimeout(() => {
+        const el = document.getElementById('partner-name') as HTMLInputElement;
+        if (el) el.focus();
+      }, 100);
+    } else {
+      setShowPartnerModal(false);
+    }
   };
 
   const deleteClientSupplier = async (id: string, type: 'client' | 'supplier', e?: React.MouseEvent) => {
@@ -373,7 +429,7 @@ export const Transactions: React.FC = () => {
         await db.suppliers.delete(id);
       }
       showToast('Partenaire supprimé.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
+      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -397,9 +453,8 @@ export const Transactions: React.FC = () => {
               className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
             >
               <option value={-1}>Toute l'année</option>
-              {CATEGORIES_DEPENSES.map((m, idx) => (
-                // Safe lookup month arrays
-                idx < 12 && <option key={idx} value={idx}>{new Date(2026, idx).toLocaleDateString('fr-FR', { month: 'long' })}</option>
+              {MONTHS.map((m, idx) => (
+                <option key={idx} value={idx}>{m}</option>
               ))}
             </select>
 
@@ -430,7 +485,7 @@ export const Transactions: React.FC = () => {
               className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold focus:outline-none text-slate-700 dark:text-slate-200"
             >
               <option value="">Toutes catégories</option>
-              {CATEGORIES_DEPENSES.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              {dbExpenseCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
             </select>
           )}
         </div>
@@ -760,6 +815,9 @@ export const Transactions: React.FC = () => {
         onClose={() => setShowExpenseModal(false)}
         title={expenseMode === 'create' ? 'Ajouter une dépense' : 'Modifier la dépense'}
         size="lg"
+        showBatchToggle={expenseMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
             <form id="expenseForm" onSubmit={saveExpense} className="p-6 flex flex-col gap-4">
               <input type="hidden" id="expense-id" value={selectedExpense?.id || ''} />
@@ -788,7 +846,7 @@ export const Transactions: React.FC = () => {
                     placeholder="Internet, Loyer, Transport..."
                   />
                   <datalist id="expense-categories">
-                    {CATEGORIES_DEPENSES.map(cat => <option key={cat} value={cat} />)}
+                    {dbExpenseCategories.map(cat => <option key={cat} value={cat} />)}
                   </datalist>
                 </div>
               </div>
@@ -948,6 +1006,9 @@ export const Transactions: React.FC = () => {
         onClose={() => setShowIncomeModal(false)}
         title={incomeMode === 'create' ? 'Ajouter une Recette' : 'Modifier la Recette'}
         size="md"
+        showBatchToggle={incomeMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
             <form id="incomeForm" onSubmit={saveIncome} className="p-6 flex flex-col gap-4">
               <input type="hidden" id="income-id" value={selectedIncome?.id || ''} />
@@ -1115,12 +1176,15 @@ export const Transactions: React.FC = () => {
         </Modal>
       )}
 
-      {/* --- MODAL AJOUT / ÉDITION PARTENAIRE (CLIENT & FOURNISSEUR) --- */}
+      {/* CRUD MODAL FOR PARTNER */}
       <Modal
         isOpen={showPartnerModal}
         onClose={() => setShowPartnerModal(false)}
-        title={partnerMode === 'create' ? 'Nouveau Partenaire' : 'Modifier le Partenaire'}
+        title={partnerMode === 'create' ? 'Nouveau Partenaire' : 'Modifier Partenaire'}
         size="md"
+        showBatchToggle={partnerMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
         <form onSubmit={savePartner} className="p-6 flex flex-col gap-4">
           <div>

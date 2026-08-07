@@ -7,7 +7,7 @@
 
 import React, { useEffect } from 'react';
 import ReactDOM from 'react-dom';
-import { X } from 'lucide-react';
+import { X, Repeat } from 'lucide-react';
 
 interface ModalProps {
   /** Si true, la modale est visible */
@@ -24,6 +24,12 @@ interface ModalProps {
   icon?: React.ReactNode;
   /** Si true, ferme la modale au clic sur l'overlay */
   closeOnOverlay?: boolean;
+  /** Si true, affiche le commutateur de saisie à la chaîne */
+  showBatchToggle?: boolean;
+  /** État du mode saisie à la chaîne */
+  batchMode?: boolean;
+  /** Callback lors du changement du mode saisie à la chaîne */
+  onBatchModeChange?: (active: boolean) => void;
 }
 
 const sizeClasses: Record<string, string> = {
@@ -42,6 +48,9 @@ export const Modal: React.FC<ModalProps> = ({
   size = 'md',
   icon,
   closeOnOverlay = true,
+  showBatchToggle = false,
+  batchMode = false,
+  onBatchModeChange,
 }) => {
   // Bloquer le défilement du body lorsque la modale est ouverte
   useEffect(() => {
@@ -93,13 +102,35 @@ export const Modal: React.FC<ModalProps> = ({
                 title
               )}
             </div>
-            <button
-              type="button"
-              onClick={onClose}
-              className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {showBatchToggle && onBatchModeChange && (
+                <button
+                  type="button"
+                  onClick={() => onBatchModeChange(!batchMode)}
+                  title={
+                    batchMode
+                      ? 'Mode Saisie à la chaîne ACTIF : La modale reste ouverte après validation'
+                      : 'Activer le Mode Saisie à la chaîne (saisies multiples à la suite)'
+                  }
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all duration-200 cursor-pointer ${
+                    batchMode
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 shadow-sm'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 border border-transparent'
+                  }`}
+                >
+                  <Repeat className={`w-3.5 h-3.5 ${batchMode ? 'text-emerald-500 animate-spin-slow' : ''}`} />
+                  <span className="hidden sm:inline">Saisie à la chaîne</span>
+                  <span className={`w-2 h-2 rounded-full ${batchMode ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                className="p-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         )}
 

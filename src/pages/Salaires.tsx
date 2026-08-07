@@ -11,6 +11,7 @@ import { showToast } from '../components/ui/Toast';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
+import { syncUpImmediate } from '../services/syncEngine';
 
 
 // --- SALAIRES PAGE COMPONENT ---
@@ -160,6 +161,7 @@ export const Salaires: React.FC = () => {
     };
 
     await db.rhAppData.put({ key: 'rh_app_data', value });
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     setShowModal(false);
     showToast(`Primes & Acomptes mis à jour pour ${selectedEmp.nom}.`, 'success');
   };

@@ -11,6 +11,7 @@ import { showToast } from '../components/ui/Toast';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { logAction } from '../services/logService';
+import { syncUpImmediate } from '../services/syncEngine';
 
 export const Attendance: React.FC = () => {
   const { hasAccess } = useAuth();
@@ -112,6 +113,7 @@ export const Attendance: React.FC = () => {
     };
 
     await db.rhAppData.put({ key: 'rh_app_data', value });
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     await logAction('update', 'pointage', `Pointage de ${emp.nom} ${emp.prenom} modifié pour le ${day}/${selectedMonth + 1}/${selectedYear} : ${getStatusText(nextStatus)}`, emp.id);
   };
 
@@ -144,6 +146,7 @@ export const Attendance: React.FC = () => {
       visibleSundays: updatedVisibleSundays
     };
     await db.rhAppData.put({ key: 'rh_app_data', value });
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     await logAction('update', 'pointage', `Visibilité du dimanche ${day}/${selectedMonth + 1}/${selectedYear} modifiée`);
   };
 

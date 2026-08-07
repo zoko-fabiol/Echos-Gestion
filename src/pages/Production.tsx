@@ -11,13 +11,15 @@ import { showToast } from '../components/ui/Toast';
 import { utils, writeFile } from 'xlsx';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
-import { syncUp } from '../services/syncEngine';
+import { syncUpImmediate } from '../services/syncEngine';
 import { MONTHS } from '../config/constants';
 import { Modal } from '../components/ui/Modal';
+import { useBatchMode } from '../hooks/useBatchMode';
 
 
 export const ProductionPage: React.FC = () => {
   const { hasAccess } = useAuth();
+  const [isBatchMode, toggleBatchMode] = useBatchMode();
 
   // Dexie Tables
   const productions = useLiveQuery(() => db.productions.toArray()) || [];
@@ -142,9 +144,22 @@ export const ProductionPage: React.FC = () => {
     };
 
     await db.productions.put(payload);
-    showToast('Session de production enregistrée.', 'success');
-    setShowProdModal(false);
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+
+    if (prodMode === 'create' && isBatchMode) {
+      showToast('Session de production enregistrée (Saisie à la chaîne).', 'success');
+      setProdRawQty(0);
+      setProdFinalQty(0);
+      setProdWeight(0);
+      setProdDesc('');
+      setTimeout(() => {
+        const el = document.getElementById('production-product-name') as HTMLInputElement;
+        if (el) el.focus();
+      }, 100);
+    } else {
+      showToast('Session de production enregistrée.', 'success');
+      setShowProdModal(false);
+    }
   };
 
   const deleteProduction = async (id: number) => {
@@ -155,7 +170,7 @@ export const ProductionPage: React.FC = () => {
     if (confirm('Supprimer cette session de production ?')) {
       await db.productions.delete(id);
       showToast('Session supprimée.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
+      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -219,9 +234,24 @@ export const ProductionPage: React.FC = () => {
     };
 
     await db.rawMaterials.put(payload);
-    showToast('Log de matière première mis à jour.', 'success');
-    setShowRawModal(false);
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    syncUpImmediate().catch((err: any) => console.warn('Background sync failed', err));
+
+    if (rawMode === 'create' && isBatchMode) {
+      showToast('Entrée/Sortie matière enregistrée (Saisie à la chaîne).', 'success');
+      setRawArrivedQty(0);
+      setRawOutQty(0);
+      setRawRawQty(0);
+      setRawFinalQty(0);
+      setRawWeight(0);
+      setRawDesc('');
+      setTimeout(() => {
+        const el = document.getElementById('raw-material-product-name') as HTMLInputElement;
+        if (el) el.focus();
+      }, 100);
+    } else {
+      showToast('Log matière première sauvegardé.', 'success');
+      setShowRawModal(false);
+    }
   };
 
   const deleteRawLog = async (id: number) => {
@@ -232,7 +262,7 @@ export const ProductionPage: React.FC = () => {
     if (confirm('Supprimer cette ligne de matière première ?')) {
       await db.rawMaterials.delete(id);
       showToast('Ligne supprimée.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
+      syncUpImmediate().catch((err: any) => console.warn('Background sync failed', err));
     }
   };
 
@@ -391,6 +421,9 @@ export const ProductionPage: React.FC = () => {
         onClose={() => setShowProdModal(false)}
         title={prodMode === 'create' ? 'Ajouter Production' : 'Modifier la session'}
         size="md"
+        showBatchToggle={prodMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
         <form id="productionForm" onSubmit={saveProduction} className="p-6 flex flex-col gap-4">
           <input type="hidden" id="production-id" value={selectedProd?.id || ''} />
@@ -500,6 +533,9 @@ export const ProductionPage: React.FC = () => {
         onClose={() => setShowRawModal(false)}
         title={rawMode === 'create' ? 'Enregistrer Matière Première' : 'Modifier le Log'}
         size="md"
+        showBatchToggle={rawMode === 'create'}
+        batchMode={isBatchMode}
+        onBatchModeChange={toggleBatchMode}
       >
         <form id="rawMaterialForm" onSubmit={saveRawLog} className="p-6 flex flex-col gap-4">
           <input type="hidden" id="raw-material-id" value={selectedRaw?.id || ''} />

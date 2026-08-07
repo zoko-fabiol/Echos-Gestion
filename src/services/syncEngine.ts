@@ -21,10 +21,20 @@ const COLLECTIONS = [
   'actionLogs'
 ];
 
+let realtimeUnsubMap = new Map<string, Unsubscribe>();
 let realtimeUnsubs: Unsubscribe[] = [];
 let realtimeTimer: NodeJS.Timeout | null = null;
 let isPushingLocalData = false;
 let isApplyingRemoteData = false;
+let pendingSyncUpRequest = false;
+let realtimeActive = false;
+let autoSyncInterval: NodeJS.Timeout | null = null;
+let onSyncCompletedCallback: (() => void) | undefined = undefined;
+let localMutationHooksInstalled = false;
+let instantSyncTimer: NodeJS.Timeout | null = null;
+let autoSyncWindowListenersInstalled = false;
+
+const INSTANT_SYNC_DEBOUNCE_MS = 350;
 
 export function getObjectHash(obj: any): string {
   if (!obj) return '';
@@ -48,6 +58,32 @@ export function getDeviceId(): string {
   return id;
 }
 
+// --- CLEAR ALL SYNC HASHES (call on logout / account switch) ---
+
+export function clearSyncHashes(): void {
+  const keysToDelete: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('synchash_')) {
+      keysToDelete.push(key);
+    }
+  }
+  keysToDelete.forEach(k => localStorage.removeItem(k));
+  console.info(`[SyncEngine] Cleared ${keysToDelete.length} sync hash entries from localStorage.`);
+}
+
+// --- FORCE IMMEDIATE SYNC UP (bypass 30s timer) ---
+
+export async function syncUpImmediate(): Promise<void> {
+  if (!navigator.onLine) {
+    throw new Error('Aucune connexion Internet.');
+  }
+  if (!auth.currentUser) {
+    throw new Error('Aucun utilisateur Firebase connecté. Veuillez vous reconnecter.');
+  }
+  await syncUp();
+}
+
 // --- PENDING DELETIONS TRACKER (0 READ OPS) ---
 
 const PENDING_DELETIONS_KEY = 'echo_pending_firestore_deletions';
@@ -63,6 +99,10 @@ export function trackDeletedDocs(collName: string, ids: (string | number)[]) {
       }
     });
     localStorage.setItem(PENDING_DELETIONS_KEY, JSON.stringify(pending));
+
+    ids.forEach(id => {
+      enqueueSyncMutation(collName, id, 'delete');
+    });
   } catch (err) {
     console.error('[SyncEngine] Error tracking deleted docs:', err);
   }
@@ -94,143 +134,34 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 // --- SYNC UP: PUSH DEXIE TO FIRESTORE ---
 
 export async function syncUp(): Promise<{ ok: boolean; timestamp: number } | null> {
-  if (isApplyingRemoteData) return null;
+  if (isPushingLocalData) return null;
+  if (!navigator.onLine) return null;
+
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Synchronisation impossible: aucun utilisateur Firebase connecté.');
+  }
+
   isPushingLocalData = true;
 
   try {
-    const currentUid = auth.currentUser?.uid || 'local-device';
+    await enqueueFullLocalStateOnce();
+
+    const currentUid = currentUser.uid;
     const deviceId = getDeviceId();
     const now = Date.now();
 
-    // 1. Gather all local state from Dexie
-    const state: Record<string, any[]> = {};
-    
-    state.inventory = await db.inventory.toArray();
-    state.dailyRecords = await db.dailyRecords.toArray();
-    state.expenses = await db.expenses.toArray();
-    state.clients = await db.clients.toArray();
-    state.suppliers = await db.suppliers.toArray();
-    state.quotes = await db.quotes.toArray();
-    state.income = await db.income.toArray();
-    state.productions = await db.productions.toArray();
-    state.rawMaterials = await db.rawMaterials.toArray();
-    state.userAccounts = await db.userAccounts.toArray();
-
-    // 2. appSettings specific push
-    const appSettingsArray = await db.appSettings.toArray();
-    const settingsObj: Record<string, any> = {
-      updatedAt: now,
-      deviceId
-    };
-    appSettingsArray.forEach(s => {
-      if (s.key === LOGO_KEY) settingsObj.logoUrl = s.value;
-      if (s.key === THEME_COLOR_KEY) settingsObj.themeColor = s.value;
-      if (s.key === THEME_KEY) settingsObj.theme = s.value;
-      if (s.key === COMPANY_KEY) {
-        const info = s.value as CompanyInfo;
-        settingsObj.companyName = info.name || '';
-        settingsObj.companyContact = info.contact || '';
-        settingsObj.companyFooter = info.footer || '';
-      }
-    });
-    await setDoc(doc(firestore, 'appSettings', 'settings'), settingsObj, { merge: true });
-
-    // 3. rhAppData specific push
-    const rhAppDataRow = await db.rhAppData.get('rh_app_data');
-    if (rhAppDataRow) {
-      const currentHash = getObjectHash(rhAppDataRow.value);
-      const cachedHash = localStorage.getItem('synchash_rhAppData_current');
-      if (currentHash !== cachedHash) {
-        await setDoc(doc(firestore, 'rhAppData', 'current'), {
-          payload: JSON.stringify(rhAppDataRow.value),
-          updatedAt: now,
-          updatedBy: currentUid,
-          deviceId
-        }, { merge: true });
-        localStorage.setItem('synchash_rhAppData_current', currentHash);
-      }
-    }
-
-    // 4. Delete explicitly pending tracked deletions (0 Firestore READ operations)
-    const pendingDeletions = getPendingDeletions();
-    if (pendingDeletions.length > 0) {
-      const deleteChunks = chunkArray(pendingDeletions, 350);
-      for (const chunk of deleteChunks) {
-        const deleteBatch = writeBatch(firestore);
-        chunk.forEach(item => {
-          deleteBatch.delete(doc(firestore, item.collName, item.id));
-          localStorage.removeItem(`synchash_${item.collName}_${item.id}`);
-        });
-        await deleteBatch.commit();
-      }
-      console.info(`[SyncEngine] Deleted ${pendingDeletions.length} tracked obsolete docs from Firestore (0 read ops).`);
+    // Keep backward compatibility for pending-deletions tracker then move handling to queue only.
+    if (getPendingDeletions().length > 0) {
       clearPendingDeletions();
     }
 
-    // 5. Batch push regular tables (0 READ operations)
-    for (const collName of Object.keys(state)) {
-      const items = state[collName];
-      if (collName === 'userAccounts') {
-        // Sync user accounts with remote
-        for (const user of items) {
-          const userDocRef = doc(firestore, 'userAccounts', user.uid);
-          // Strip out local-only parameters like hashedToken to avoid leak in firestore
-          const syncUser = { ...user };
-          delete syncUser.hashedToken;
-          delete syncUser.lastEmailVerificationCheck;
+    const totalPushedCount = await processSyncQueue(currentUid, deviceId, now);
+    setLastPushState(now, totalPushedCount);
 
-          const currentHash = getObjectHash(syncUser);
-          const cachedHash = localStorage.getItem(`synchash_userAccounts_${user.uid}`);
-          if (currentHash === cachedHash) continue;
-
-          await setDoc(userDocRef, {
-            ...syncUser,
-            updatedAt: now,
-            updatedBy: currentUid,
-            deviceId
-          }, { merge: true });
-
-          localStorage.setItem(`synchash_userAccounts_${user.uid}`, currentHash);
-        }
-        continue;
-      }
-
-      const chunks = chunkArray(items, 350);
-      for (const chunk of chunks) {
-        const batch = writeBatch(firestore);
-        let batchCount = 0;
-        
-        chunk.forEach(item => {
-          const docId = String(item.id);
-          const currentHash = getObjectHash(item);
-          const cachedHash = localStorage.getItem(`synchash_${collName}_${docId}`);
-          
-          if (currentHash === cachedHash) {
-            return;
-          }
-          
-          const docRef = doc(firestore, collName, docId);
-          batch.set(docRef, {
-            ...item,
-            updatedAt: now,
-            updatedBy: currentUid,
-            deviceId
-          }, { merge: true });
-          batchCount++;
-        });
-        
-        if (batchCount > 0) {
-          await batch.commit();
-          chunk.forEach(item => {
-            const docId = String(item.id);
-            const currentHash = getObjectHash(item);
-            localStorage.setItem(`synchash_${collName}_${docId}`, currentHash);
-          });
-        }
-      }
+    if (totalPushedCount > 0) {
+      console.info(`[SyncEngine] Successfully pushed ${totalPushedCount} local records to Firestore.`);
     }
-
-    console.info('[SyncEngine] Pushed state to Firestore successfully.');
     return { ok: true, timestamp: now };
   } catch (err) {
     console.error('[SyncEngine] syncUp failed:', err);
@@ -240,7 +171,401 @@ export async function syncUp(): Promise<{ ok: boolean; timestamp: number } | nul
   }
 }
 
-// --- SYNC DOWN: PULL FIRESTORE TO DEXIE ---
+// --- DEXIE TABLE MAP & NUMERIC ID HELPER ---
+
+const DEXIE_TABLE_MAP: Record<string, any> = {
+  inventory: db.inventory,
+  dailyRecords: db.dailyRecords,
+  expenses: db.expenses,
+  clients: db.clients,
+  suppliers: db.suppliers,
+  quotes: db.quotes,
+  income: db.income,
+  productions: db.productions,
+  rawMaterials: db.rawMaterials
+};
+
+const NUMERIC_ID_COLLECTIONS = new Set([
+  'inventory', 'dailyRecords', 'expenses', 'quotes', 'income', 'productions', 'rawMaterials'
+]);
+
+const FULL_BOOTSTRAP_DONE_KEY = 'echo_syncqueue_bootstrap_v1';
+const LAST_PULL_TS_KEY = 'echo_sync_last_pull_ts';
+const LAST_PUSH_TS_KEY = 'echo_sync_last_push_ts';
+const LAST_PUSH_COUNT_KEY = 'echo_sync_last_push_count';
+
+type QueueOperation = 'upsert' | 'delete';
+
+const TABLE_PRIMARY_KEY_FIELD: Record<string, string> = {
+  inventory: 'id',
+  dailyRecords: 'id',
+  expenses: 'id',
+  clients: 'id',
+  suppliers: 'id',
+  quotes: 'id',
+  income: 'id',
+  productions: 'id',
+  rawMaterials: 'id',
+  rhAppData: 'key',
+  userAccounts: 'uid',
+  appSettings: 'key',
+  actionLogs: 'id'
+};
+
+const LOCAL_MUTATION_TABLES: Record<string, any> = {
+  inventory: db.inventory,
+  dailyRecords: db.dailyRecords,
+  expenses: db.expenses,
+  clients: db.clients,
+  suppliers: db.suppliers,
+  quotes: db.quotes,
+  income: db.income,
+  productions: db.productions,
+  rawMaterials: db.rawMaterials,
+  rhAppData: db.rhAppData,
+  userAccounts: db.userAccounts,
+  appSettings: db.appSettings,
+  actionLogs: db.actionLogs
+};
+
+const DELTA_TABLE_MAP: Record<string, any> = {
+  ...DEXIE_TABLE_MAP,
+  actionLogs: db.actionLogs
+};
+
+function normalizeQueueDocId(tableName: string, rawDocId: string | number): string {
+  if (tableName === 'appSettings') return 'settings';
+  if (tableName === 'rhAppData') return 'current';
+  return String(rawDocId);
+}
+
+function normalizeQueueOp(tableName: string, op: QueueOperation): QueueOperation {
+  if (tableName === 'appSettings' || tableName === 'rhAppData') {
+    return 'upsert';
+  }
+  return op;
+}
+
+function enqueueSyncMutation(tableName: string, rawDocId: string | number, op: QueueOperation): void {
+  if (isApplyingRemoteData) return;
+  const docId = normalizeQueueDocId(tableName, rawDocId);
+  const queueKey = `${tableName}:${docId}`;
+  const normalizedOp = normalizeQueueOp(tableName, op);
+
+  db.syncQueue
+    .put({
+      key: queueKey,
+      tableName,
+      docId,
+      op: normalizedOp,
+      enqueuedAt: Date.now()
+    })
+    .catch((err: any) => {
+      console.warn(`[SyncEngine] Failed to enqueue local mutation ${queueKey}:`, err);
+    });
+}
+
+async function enqueueFullLocalStateOnce(): Promise<void> {
+  if (localStorage.getItem(FULL_BOOTSTRAP_DONE_KEY) === '1') return;
+
+  const tablesToBootstrap = [
+    'inventory',
+    'dailyRecords',
+    'expenses',
+    'clients',
+    'suppliers',
+    'quotes',
+    'income',
+    'productions',
+    'rawMaterials',
+    'userAccounts',
+    'actionLogs'
+  ];
+
+  for (const tableName of tablesToBootstrap) {
+    const table = (DELTA_TABLE_MAP as Record<string, any>)[tableName];
+    if (!table) continue;
+    const rows = await table.toArray();
+    const keyField = TABLE_PRIMARY_KEY_FIELD[tableName] || 'id';
+    rows.forEach((row: any) => {
+      const rawDocId = row?.[keyField];
+      if (rawDocId !== undefined && rawDocId !== null) {
+        enqueueSyncMutation(tableName, rawDocId, 'upsert');
+      }
+    });
+  }
+
+  enqueueSyncMutation('appSettings', 'settings', 'upsert');
+  enqueueSyncMutation('rhAppData', 'current', 'upsert');
+  localStorage.setItem(FULL_BOOTSTRAP_DONE_KEY, '1');
+}
+
+async function buildAppSettingsSyncPayload(now: number, deviceId: string): Promise<Record<string, any>> {
+  const appSettingsArray = await db.appSettings.toArray();
+  const settingsObj: Record<string, any> = {
+    updatedAt: now,
+    deviceId
+  };
+
+  appSettingsArray.forEach(s => {
+    if (s.key === LOGO_KEY) settingsObj.logoUrl = s.value;
+    if (s.key === THEME_COLOR_KEY) settingsObj.themeColor = s.value;
+    if (s.key === THEME_KEY) settingsObj.theme = s.value;
+    if (s.key === COMPANY_KEY) {
+      const info = s.value as CompanyInfo;
+      settingsObj.companyName = info.name || '';
+      settingsObj.companyContact = info.contact || '';
+      settingsObj.companyFooter = info.footer || '';
+    }
+  });
+
+  return settingsObj;
+}
+
+function getLastPullTimestamp(): number {
+  const raw = localStorage.getItem(LAST_PULL_TS_KEY);
+  const parsed = raw ? Number(raw) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function setLastPullTimestamp(timestamp: number): void {
+  localStorage.setItem(LAST_PULL_TS_KEY, String(timestamp));
+}
+
+function getLastPushTimestamp(): number {
+  const raw = localStorage.getItem(LAST_PUSH_TS_KEY);
+  const parsed = raw ? Number(raw) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function setLastPushState(timestamp: number, pushedCount: number): void {
+  localStorage.setItem(LAST_PUSH_TS_KEY, String(timestamp));
+  localStorage.setItem(LAST_PUSH_COUNT_KEY, String(pushedCount));
+}
+
+function getLastPushCount(): number {
+  const raw = localStorage.getItem(LAST_PUSH_COUNT_KEY);
+  const parsed = raw ? Number(raw) : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function getSyncTelemetrySnapshot() {
+  return {
+    lastPullAt: getLastPullTimestamp(),
+    lastPushAt: getLastPushTimestamp(),
+    lastPushCount: getLastPushCount(),
+    queueBootstrapDone: localStorage.getItem(FULL_BOOTSTRAP_DONE_KEY) === '1'
+  };
+}
+
+async function processSyncQueue(currentUid: string, deviceId: string, now: number): Promise<number> {
+  const queueItems = await db.syncQueue.orderBy('enqueuedAt').toArray();
+  if (queueItems.length === 0) return 0;
+
+  let totalPushedCount = 0;
+
+  type BatchedWrite = {
+    tableName: string;
+    docId: string;
+    op: QueueOperation;
+    data?: any;
+    hashValue?: string;
+  };
+
+  const batchedWrites: BatchedWrite[] = [];
+
+  for (const item of queueItems) {
+    const { key, tableName, docId, op } = item;
+
+    if (tableName === 'appSettings') {
+      const payload = await buildAppSettingsSyncPayload(now, deviceId);
+      await setDoc(doc(firestore, 'appSettings', 'settings'), payload, { merge: true });
+      localStorage.setItem('synchash_appSettings_settings', getObjectHash(payload));
+      await db.syncQueue.delete(key);
+      totalPushedCount++;
+      continue;
+    }
+
+    if (tableName === 'rhAppData') {
+      const rhAppDataRow = await db.rhAppData.get('rh_app_data');
+      if (!rhAppDataRow) {
+        const delBatch = writeBatch(firestore);
+        delBatch.delete(doc(firestore, 'rhAppData', 'current'));
+        await delBatch.commit();
+        localStorage.removeItem('synchash_rhAppData_current');
+        await db.syncQueue.delete(key);
+        totalPushedCount++;
+        continue;
+      }
+
+      const payload = {
+        payload: JSON.stringify(rhAppDataRow.value),
+        updatedAt: now,
+        updatedBy: currentUid,
+        deviceId
+      };
+
+      await setDoc(doc(firestore, 'rhAppData', 'current'), payload, { merge: true });
+      localStorage.setItem('synchash_rhAppData_current', getObjectHash(rhAppDataRow.value));
+      await db.syncQueue.delete(key);
+      totalPushedCount++;
+      continue;
+    }
+
+    if (tableName === 'userAccounts') {
+      const localUser = await db.userAccounts.get(docId);
+
+      if (!localUser || op === 'delete') {
+        batchedWrites.push({ tableName, docId, op: 'delete' });
+        continue;
+      }
+
+      const syncUser = { ...localUser };
+      delete (syncUser as any).hashedToken;
+      delete (syncUser as any).lastEmailVerificationCheck;
+
+      const currentHash = getObjectHash(syncUser);
+      const cachedHash = localStorage.getItem(`synchash_userAccounts_${docId}`);
+      if (currentHash === cachedHash) {
+        await db.syncQueue.delete(key);
+        continue;
+      }
+
+      batchedWrites.push({
+        tableName,
+        docId,
+        op: 'upsert',
+        data: {
+          ...syncUser,
+          updatedAt: now,
+          updatedBy: currentUid,
+          deviceId
+        },
+        hashValue: currentHash
+      });
+      continue;
+    }
+
+    const table = (DELTA_TABLE_MAP as Record<string, any>)[tableName];
+    if (!table) {
+      await db.syncQueue.delete(key);
+      continue;
+    }
+
+    const primaryKey = NUMERIC_ID_COLLECTIONS.has(tableName) ? Number(docId) : docId;
+    const localRow = await table.get(primaryKey);
+
+    if (!localRow || op === 'delete') {
+      batchedWrites.push({ tableName, docId, op: 'delete' });
+      continue;
+    }
+
+    const currentHash = getObjectHash(localRow);
+    const cachedHash = localStorage.getItem(`synchash_${tableName}_${docId}`);
+    if (currentHash === cachedHash) {
+      await db.syncQueue.delete(key);
+      continue;
+    }
+
+    batchedWrites.push({
+      tableName,
+      docId,
+      op: 'upsert',
+      data: {
+        ...localRow,
+        updatedAt: now,
+        updatedBy: currentUid,
+        deviceId
+      },
+      hashValue: currentHash
+    });
+  }
+
+  const writeChunks = chunkArray(batchedWrites, 350);
+  for (const chunk of writeChunks) {
+    const batch = writeBatch(firestore);
+    chunk.forEach(w => {
+      const docRef = doc(firestore, w.tableName, w.docId);
+      if (w.op === 'delete') {
+        batch.delete(docRef);
+      } else {
+        batch.set(docRef, w.data, { merge: true });
+      }
+    });
+
+    await batch.commit();
+
+    for (const w of chunk) {
+      if (w.op === 'delete') {
+        localStorage.removeItem(`synchash_${w.tableName}_${w.docId}`);
+      } else if (w.tableName === 'userAccounts') {
+        localStorage.setItem(`synchash_userAccounts_${w.docId}`, w.hashValue || '');
+      } else {
+        localStorage.setItem(`synchash_${w.tableName}_${w.docId}`, w.hashValue || '');
+      }
+
+      await db.syncQueue.delete(`${w.tableName}:${w.docId}`);
+      totalPushedCount++;
+    }
+  }
+
+  return totalPushedCount;
+}
+
+function queueInstantSync(reason: string) {
+  if (!realtimeActive) return;
+  if (isApplyingRemoteData || isPushingLocalData) return;
+
+  if (instantSyncTimer) {
+    clearTimeout(instantSyncTimer);
+    instantSyncTimer = null;
+  }
+
+  instantSyncTimer = setTimeout(() => {
+    instantSyncTimer = null;
+    if (!navigator.onLine) return;
+    if (!auth.currentUser) return;
+    if (isApplyingRemoteData || isPushingLocalData) return;
+
+    syncUp().catch(err => {
+      console.warn(`[SyncEngine] Instant sync failed after '${reason}':`, err);
+    });
+  }, INSTANT_SYNC_DEBOUNCE_MS);
+}
+
+function installInstantLocalSyncHooks() {
+  if (localMutationHooksInstalled) return;
+
+  Object.entries(LOCAL_MUTATION_TABLES).forEach(([tableName, table]) => {
+    table.hook('creating', (primKey: any, obj: any) => {
+      const keyField = TABLE_PRIMARY_KEY_FIELD[tableName] || 'id';
+      const rowId = obj?.[keyField] ?? primKey;
+      if (rowId !== undefined && rowId !== null) {
+        enqueueSyncMutation(tableName, rowId, 'upsert');
+      }
+      queueInstantSync(`${tableName}:creating`);
+    });
+
+    table.hook('updating', (_mods: any, primKey: any) => {
+      if (primKey !== undefined && primKey !== null) {
+        enqueueSyncMutation(tableName, primKey, 'upsert');
+      }
+      queueInstantSync(`${tableName}:updating`);
+    });
+
+    table.hook('deleting', (primKey: any) => {
+      if (primKey !== undefined && primKey !== null) {
+        enqueueSyncMutation(tableName, primKey, 'delete');
+      }
+      queueInstantSync(`${tableName}:deleting`);
+    });
+  });
+
+  localMutationHooksInstalled = true;
+  console.info('[SyncEngine] Instant local sync hooks installed.');
+}
+
+// --- SYNC DOWN: PULL FIRESTORE TO DEXIE (SMART UPSERT) ---
 
 export async function syncDown(): Promise<void> {
   if (isPushingLocalData) return;
@@ -249,6 +574,8 @@ export async function syncDown(): Promise<void> {
   try {
     console.info('[SyncEngine] Pulling state from Firestore...');
     const now = Date.now();
+    const lastPullTs = getLastPullTimestamp();
+    const useIncrementalPull = lastPullTs > 0;
 
     // 1. Pull appSettings
     const settingsSnap = await getDoc(doc(firestore, 'appSettings', 'settings'));
@@ -274,15 +601,26 @@ export async function syncDown(): Promise<void> {
       if (r.payload) {
         try {
           const parsed = JSON.parse(r.payload);
-          await db.rhAppData.put({ key: 'rh_app_data', value: parsed });
-          localStorage.setItem('synchash_rhAppData_current', getObjectHash(parsed));
+          const currentLocal = await db.rhAppData.get('rh_app_data');
+          const remoteHash = getObjectHash(parsed);
+          const localHash = currentLocal ? getObjectHash(currentLocal.value) : '';
+          const cachedHash = localStorage.getItem('synchash_rhAppData_current');
+
+          // If local has un-synced edits, keep local and queue syncUp
+          if (currentLocal && localHash !== cachedHash && remoteHash !== localHash) {
+            console.info('[SyncEngine] Local rhAppData has un-synced changes, keeping local and queueing syncUp.');
+            pendingSyncUpRequest = true;
+          } else {
+            await db.rhAppData.put({ key: 'rh_app_data', value: parsed });
+            localStorage.setItem('synchash_rhAppData_current', remoteHash);
+          }
         } catch (e) {
           console.warn('[SyncEngine] Failed to parse remote rhAppData payload', e);
         }
       }
     }
 
-    // 3. Pull other regular collections
+    // 3. Pull other regular collections using Smart Upsert (NEVER CLEAR DEXIE)
     const collectionsToPull = [
       'inventory',
       'dailyRecords',
@@ -296,49 +634,51 @@ export async function syncDown(): Promise<void> {
     ];
 
     for (const collName of collectionsToPull) {
-      const snap = await getDocs(collection(firestore, collName));
+      const table = DEXIE_TABLE_MAP[collName];
+      if (!table) continue;
+
+      const snap = useIncrementalPull
+        ? await getDocs(query(collection(firestore, collName), orderBy('updatedAt', 'desc'), limit(1000)))
+        : await getDocs(collection(firestore, collName));
       const items = snap.docs.map((d: any) => ({ id: d.id, ...d.data() }));
 
-      items.forEach((item: any) => {
-        const docId = String(item.id);
-        const currentHash = getObjectHash(item);
-        localStorage.setItem(`synchash_${collName}_${docId}`, currentHash);
-      });
+      const localItems = await table.toArray();
+      const localMap = new Map<string | number, any>();
+      localItems.forEach((item: any) => localMap.set(item.id, item));
 
-      if (collName === 'inventory') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.inventory.clear();
-        if (castItems.length > 0) await db.inventory.bulkPut(castItems);
-      } else if (collName === 'dailyRecords') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.dailyRecords.clear();
-        if (castItems.length > 0) await db.dailyRecords.bulkPut(castItems);
-      } else if (collName === 'expenses') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.expenses.clear();
-        if (castItems.length > 0) await db.expenses.bulkPut(castItems);
-      } else if (collName === 'clients') {
-        await db.clients.clear();
-        if (items.length > 0) await db.clients.bulkPut(items as any);
-      } else if (collName === 'suppliers') {
-        await db.suppliers.clear();
-        if (items.length > 0) await db.suppliers.bulkPut(items as any);
-      } else if (collName === 'quotes') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.quotes.clear();
-        if (castItems.length > 0) await db.quotes.bulkPut(castItems);
-      } else if (collName === 'income') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.income.clear();
-        if (castItems.length > 0) await db.income.bulkPut(castItems);
-      } else if (collName === 'productions') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.productions.clear();
-        if (castItems.length > 0) await db.productions.bulkPut(castItems);
-      } else if (collName === 'rawMaterials') {
-        const castItems = items.map((i: any) => ({ ...i, id: Number(i.id) } as any));
-        await db.rawMaterials.clear();
-        if (castItems.length > 0) await db.rawMaterials.bulkPut(castItems);
+      const itemsToPut: any[] = [];
+      let unSyncedLocalCount = 0;
+
+      for (const remoteItem of items) {
+        const isNumeric = NUMERIC_ID_COLLECTIONS.has(collName);
+        const docId = isNumeric ? Number(remoteItem.id) : String(remoteItem.id);
+        const cleanRemote = { ...remoteItem, id: docId };
+
+        const localItem = localMap.get(docId);
+        const remoteHash = getObjectHash(cleanRemote);
+        const cachedHash = localStorage.getItem(`synchash_${collName}_${docId}`);
+
+        if (localItem) {
+          const localHash = getObjectHash(localItem);
+          // If local item has un-synced changes, keep local record intact
+          if (cachedHash && localHash !== cachedHash && localHash !== remoteHash) {
+            unSyncedLocalCount++;
+            continue;
+          }
+        }
+
+        // Apply remote update to Dexie and store remote hash
+        itemsToPut.push(cleanRemote);
+        localStorage.setItem(`synchash_${collName}_${docId}`, remoteHash);
+      }
+
+      if (itemsToPut.length > 0) {
+        await table.bulkPut(itemsToPut);
+      }
+
+      if (unSyncedLocalCount > 0) {
+        console.info(`[SyncEngine] Found ${unSyncedLocalCount} un-synced local records in '${collName}', queueing push to Firestore.`);
+        pendingSyncUpRequest = true;
       }
     }
 
@@ -363,65 +703,237 @@ export async function syncDown(): Promise<void> {
       localStorage.setItem(`synchash_userAccounts_${docId}`, currentHash);
     });
 
-    await db.userAccounts.clear();
     if (remoteUsers.length > 0) {
       await db.userAccounts.bulkPut(remoteUsers);
     }
 
-    console.info('[SyncEngine] Pulled state from Firestore successfully.');
+    setLastPullTimestamp(now);
+    console.info('[SyncEngine] Smart-merged state from Firestore successfully.');
   } catch (err) {
     console.error('[SyncEngine] syncDown failed:', err);
     throw err;
   } finally {
     isApplyingRemoteData = false;
+    if (pendingSyncUpRequest) {
+      pendingSyncUpRequest = false;
+      setTimeout(() => {
+        syncUp().catch(err => console.warn('[SyncEngine] Retried pending syncUp failed:', err));
+      }, 200);
+    }
   }
 }
 
 // --- REAL-TIME SYNC MANAGEMENT ---
 
+async function handleSnapshotChanges(collName: string, snapshot: any) {
+  if (snapshot.metadata.hasPendingWrites) return;
+  if (isPushingLocalData) return;
+
+  const previousApplyingState = isApplyingRemoteData;
+  isApplyingRemoteData = true;
+
+  try {
+    const isNumeric = NUMERIC_ID_COLLECTIONS.has(collName);
+
+    if (collName === 'appSettings') {
+      const now = Date.now();
+      for (const change of snapshot.docChanges()) {
+        if (change.doc.id === 'settings' && (change.type === 'added' || change.type === 'modified')) {
+          const s = change.doc.data();
+          if (s.logoUrl) await db.appSettings.put({ key: LOGO_KEY, value: s.logoUrl, timestamp: now });
+          if (s.themeColor) await db.appSettings.put({ key: THEME_COLOR_KEY, value: s.themeColor, timestamp: now });
+          if (s.theme) await db.appSettings.put({ key: THEME_KEY, value: s.theme, timestamp: now });
+          if (s.companyName || s.companyContact || s.companyFooter) {
+            const info: CompanyInfo = {
+              name: s.companyName || '',
+              contact: s.companyContact || '',
+              footer: s.companyFooter || ''
+            };
+            await db.appSettings.put({ key: COMPANY_KEY, value: info, timestamp: now });
+          }
+        }
+      }
+      return;
+    }
+
+    if (collName === 'rhAppData') {
+      for (const change of snapshot.docChanges()) {
+        if (change.doc.id === 'current' && (change.type === 'added' || change.type === 'modified')) {
+          const r = change.doc.data();
+          if (r.payload) {
+            try {
+              const parsed = JSON.parse(r.payload);
+              const remoteHash = getObjectHash(parsed);
+              const currentLocal = await db.rhAppData.get('rh_app_data');
+              const localHash = currentLocal ? getObjectHash(currentLocal.value) : '';
+              const cachedHash = localStorage.getItem('synchash_rhAppData_current');
+
+              if (currentLocal && localHash !== cachedHash && remoteHash !== localHash) {
+                pendingSyncUpRequest = true;
+              } else {
+                await db.rhAppData.put({ key: 'rh_app_data', value: parsed });
+                localStorage.setItem('synchash_rhAppData_current', remoteHash);
+              }
+            } catch (e) {}
+          }
+        }
+      }
+      return;
+    }
+
+    if (collName === 'userAccounts') {
+      for (const change of snapshot.docChanges()) {
+        const u = { uid: change.doc.id, ...change.doc.data() } as any;
+        if (change.type === 'added' || change.type === 'modified') {
+          const existing = await db.userAccounts.get(u.uid);
+          if (existing) {
+            if (existing.hashedToken) u.hashedToken = existing.hashedToken;
+            if (existing.lastEmailVerificationCheck) u.lastEmailVerificationCheck = existing.lastEmailVerificationCheck;
+          }
+          await db.userAccounts.put(u);
+          localStorage.setItem(`synchash_userAccounts_${u.uid}`, getObjectHash(u));
+        } else if (change.type === 'removed') {
+          await db.userAccounts.delete(u.uid);
+          localStorage.removeItem(`synchash_userAccounts_${u.uid}`);
+        }
+      }
+      return;
+    }
+
+    const table = DEXIE_TABLE_MAP[collName];
+    if (!table) return;
+
+    for (const change of snapshot.docChanges()) {
+      const docId = isNumeric ? Number(change.doc.id) : String(change.doc.id);
+
+      if (change.type === 'added' || change.type === 'modified') {
+        const cleanRemote = { ...change.doc.data(), id: docId };
+        const remoteHash = getObjectHash(cleanRemote);
+        const localItem = await table.get(docId);
+
+        if (localItem) {
+          const localHash = getObjectHash(localItem);
+          const cachedHash = localStorage.getItem(`synchash_${collName}_${docId}`);
+          if (cachedHash && localHash !== cachedHash && localHash !== remoteHash) {
+            pendingSyncUpRequest = true;
+            continue;
+          }
+        }
+
+        await table.put(cleanRemote);
+        localStorage.setItem(`synchash_${collName}_${docId}`, remoteHash);
+      } else if (change.type === 'removed') {
+        await table.delete(docId);
+        localStorage.removeItem(`synchash_${collName}_${docId}`);
+      }
+    }
+
+    if (onSyncCompletedCallback) onSyncCompletedCallback();
+  } catch (err) {
+    console.warn(`[SyncEngine] Real-time delta update error for ${collName}:`, err);
+  } finally {
+    isApplyingRemoteData = previousApplyingState;
+  }
+}
+
+function subscribeToCollection(collName: string) {
+  if (!realtimeActive) return;
+  const existing = realtimeUnsubMap.get(collName);
+  if (existing) existing();
+
+  try {
+    const unsubscribe = onSnapshot(collection(firestore, collName), (snapshot: any) => {
+      handleSnapshotChanges(collName, snapshot);
+    }, (err: any) => {
+      console.warn(`[SyncEngine] Firestore subscription error for ${collName}:`, err);
+      realtimeUnsubMap.delete(collName);
+      if (realtimeActive) {
+        setTimeout(() => {
+          if (realtimeActive) {
+            console.info(`[SyncEngine] Reconnecting listener for ${collName}...`);
+            subscribeToCollection(collName);
+          }
+        }, 5000);
+      }
+    });
+    realtimeUnsubMap.set(collName, unsubscribe);
+  } catch (err) {
+    console.warn(`[SyncEngine] Failed to create listener for ${collName}:`, err);
+  }
+}
+
 export function startRealtimeSync(onSyncCompleted?: () => void): void {
+  onSyncCompletedCallback = onSyncCompleted;
   stopRealtimeSync();
+  realtimeActive = true;
+
+  installInstantLocalSyncHooks();
+  initAutoSyncEngine();
 
   // Initial immediate syncDown pull on startup
   syncDown().catch(err => console.warn('[SyncEngine] Initial startup syncDown failed:', err));
 
   COLLECTIONS.forEach(collName => {
-    const unsubscribe = onSnapshot(collection(firestore, collName), (snapshot: any) => {
-      // Ignore if local writes are pending
-      if (snapshot.metadata.hasPendingWrites) return;
-
-      // Avoid pull loop when pushing or applying
-      if (!isPushingLocalData && !isApplyingRemoteData) {
-        if (realtimeTimer) clearTimeout(realtimeTimer);
-        
-        realtimeTimer = setTimeout(async () => {
-          realtimeTimer = null;
-          try {
-            await syncDown();
-            if (onSyncCompleted) onSyncCompleted();
-          } catch (e) {
-            console.warn('[SyncEngine] Real-time pull refresh failed:', e);
-          }
-        }, 300);
-      }
-    }, (err: any) => {
-      console.warn(`[SyncEngine] Firestore subscription error for ${collName}:`, err);
-    });
-    realtimeUnsubs.push(unsubscribe);
+    subscribeToCollection(collName);
   });
 
-  console.info('[SyncEngine] Real-time listeners active.');
+  console.info('[SyncEngine] Real-time listeners active with auto-reconnect.');
 }
 
 export function stopRealtimeSync(): void {
-  realtimeUnsubs.forEach(unsub => unsub());
+  realtimeActive = false;
+  realtimeUnsubMap.forEach(unsub => unsub());
+  realtimeUnsubMap.clear();
   realtimeUnsubs = [];
   if (realtimeTimer) {
     clearTimeout(realtimeTimer);
     realtimeTimer = null;
   }
-  console.info('[SyncEngine] Real-time listeners stopped.');
+  // Also stop the 30s auto-flush interval so it doesn't fire without a connected user
+  if (autoSyncInterval) {
+    clearInterval(autoSyncInterval);
+    autoSyncInterval = null;
+  }
+  if (instantSyncTimer) {
+    clearTimeout(instantSyncTimer);
+    instantSyncTimer = null;
+  }
+  console.info('[SyncEngine] Real-time listeners and auto-sync interval stopped.');
 }
+
+export function initAutoSyncEngine(): void {
+  if (autoSyncInterval) return;
+
+  // Flush local Dexie changes to Firestore every 30 seconds
+  autoSyncInterval = setInterval(() => {
+    if (navigator.onLine && !isPushingLocalData && !isApplyingRemoteData) {
+      syncUp().catch(() => {});
+    }
+  }, 30000);
+
+  // Auto flush Dexie and reconnect listeners when network recovers
+  if (typeof window !== 'undefined' && !autoSyncWindowListenersInstalled) {
+    window.addEventListener('online', () => {
+      console.info('[SyncEngine] Network connection restored. Flushing Dexie and reconnecting listeners...');
+      if (realtimeActive) {
+        COLLECTIONS.forEach(collName => subscribeToCollection(collName));
+      }
+      syncUp().catch(err => console.warn('[SyncEngine] Online syncUp failed:', err));
+    });
+
+    // Auto flush Dexie when Electron window regains focus
+    window.addEventListener('focus', () => {
+      if (navigator.onLine && !isPushingLocalData && !isApplyingRemoteData) {
+        syncUp().catch(() => {});
+      }
+    });
+
+    autoSyncWindowListenersInstalled = true;
+  }
+}
+
+// NOTE: initAutoSyncEngine() is now called ONLY from startRealtimeSync() (after user login)
+// to avoid Firestore writes before auth.currentUser is available.
 
 // --- ODOO LOGS / STATUS HELPERS ---
 
