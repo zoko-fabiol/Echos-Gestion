@@ -22,7 +22,7 @@ import {
 
 import { showToast } from '../components/ui/Toast';
 
-import type { Product, DailyRecord, Expense, Income, Client, Production, RawMaterial } from '../db/database';
+import type { Product, DailyRecord, Expense, Income, Client, Production, RawMaterial } from '../types/database';
 
 // ----------------------------------------------------------------
 // 1. INVENTAIRE PDF

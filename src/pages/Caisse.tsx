@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Product, DailyRecord, Quote } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { Product, DailyRecord, Quote } from '../types/database';
+import { getAppSetting, setDocument, updateDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   ShoppingCart, Send, Trash2, Calendar, User, 
@@ -9,7 +10,6 @@ import {
 import { showToast } from '../components/ui/Toast';
 import { COMPANY_KEY, LOGO_KEY, DEFAULT_COMPANY_INFO } from '../config/constants';
 import { generateInvoicePDF, generateDeliveryPDF } from '../services/pdfGenerator';
-import { syncUpImmediate } from '../services/syncEngine';
 import { logAction } from '../services/logService';
 
 interface CaisseProps {
@@ -37,7 +37,7 @@ export const Caisse: React.FC<CaisseProps> = ({
 
   const [loading, setLoading] = useState(false);
 
-  const products = useLiveQuery(() => db.inventory.toArray()) || [];
+  const products = useCollection<Product>('inventory');
 
   const cartTotal = cart.reduce((acc, curr) => acc + (curr.salePrice * curr.qty), 0);
 
@@ -83,10 +83,10 @@ export const Caisse: React.FC<CaisseProps> = ({
     setLoading(true);
     try {
       const now = Date.now();
-      const companyVal = await db.appSettings.get(COMPANY_KEY);
-      const companyInfo = companyVal?.value || DEFAULT_COMPANY_INFO;
-      const logoVal = await db.appSettings.get(LOGO_KEY);
-      const logoData = logoVal?.value || null;
+      const companyVal = await getAppSetting(COMPANY_KEY);
+      const companyInfo = companyVal || DEFAULT_COMPANY_INFO;
+      const logoVal = await getAppSetting(LOGO_KEY);
+      const logoData = logoVal || null;
 
       if (caisseMode === 'sale') {
         // --- 1. DIRECT SALE PROCESS ---
@@ -111,7 +111,7 @@ export const Caisse: React.FC<CaisseProps> = ({
         for (const c of activeItems) {
           const p = products.find(prod => prod.id === c.id);
           if (p) {
-            await db.inventory.update(c.id, { stock: p.stock - c.qty });
+            await updateDocument('inventory', c.id, { stock: p.stock - c.qty });
           }
         }
 
@@ -134,7 +134,7 @@ export const Caisse: React.FC<CaisseProps> = ({
           margin: cartTotal - saleTotalCost
         };
 
-        await db.dailyRecords.put(record);
+        await setDocument('dailyRecords', record.id, record);
         await logAction('create', 'caisse', `Vente directe enregistrée d'un montant de ${cartTotal.toLocaleString()} F (${activeItems.length} article(s))`, record.id);
         showToast('Vente enregistrée avec succès !', 'success');
 
@@ -168,7 +168,7 @@ export const Caisse: React.FC<CaisseProps> = ({
 
           // Deduce stock physically for deliveries too
           if (prod) {
-            await db.inventory.update(item.id, { stock: finalStock });
+            await updateDocument('inventory', item.id, { stock: finalStock });
           }
         }
 
@@ -182,7 +182,7 @@ export const Caisse: React.FC<CaisseProps> = ({
           clientPhone: clientPhone.trim()
         };
 
-        await db.quotes.put(deliveryRecord);
+        await setDocument('quotes', deliveryRecord.id, deliveryRecord);
         await logAction('create', 'caisse', `Bon de livraison enregistré d'un montant de ${cartTotal.toLocaleString()} F pour ${deliveryRecord.clientName}`, deliveryRecord.id);
         showToast('Livraison enregistrée !', 'success');
 
@@ -198,9 +198,6 @@ export const Caisse: React.FC<CaisseProps> = ({
       setCart([]);
       setClientName('');
       setClientPhone('');
-      
-      // Auto-push in background
-      syncUpImmediate().catch(err => console.warn('Syncup after POS validation failed', err));
 
     } catch (err: any) {
       showToast(`Erreur de validation: ${err.message}`, 'error');

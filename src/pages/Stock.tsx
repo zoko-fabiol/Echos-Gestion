@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Product } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { Product } from '../types/database';
+import { setDocument, deleteDocument, updateDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Package, Search, Filter, Plus, Edit2, Trash2, 
@@ -10,7 +11,6 @@ import {
 import { CATEGORIES_PRODUITS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
 import { read, utils } from 'xlsx';
-import { syncUpImmediate } from '../services/syncEngine';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
@@ -23,7 +23,7 @@ export const Stock: React.FC = () => {
   const { hasAccess } = useAuth();
   const [isBatchMode, toggleBatchMode] = useBatchMode();
   
-  const products = useLiveQuery(() => db.inventory.toArray()) || [];
+  const products = useCollection<Product>('inventory');
 
   // Extract unique categories from actual database products & fallback to defaults
   const dbCategories = useMemo(() => {
@@ -51,10 +51,10 @@ export const Stock: React.FC = () => {
   const [formName, setFormName] = useState('');
   const [formCategory, setFormCategory] = useState('');
   const [formType, setFormType] = useState<'finished' | 'raw'>('finished');
-  const [formStock, setFormStock] = useState<number>(0);
-  const [formPurchasePrice, setFormPurchasePrice] = useState<number>(0);
+  const [formStock, setFormStock] = useState<number | string>('');
+  const [formPurchasePrice, setFormPurchasePrice] = useState<number | string>('');
   const [formPurchaseUnit, setFormPurchaseUnit] = useState('Kg');
-  const [formSalePrice, setFormSalePrice] = useState<number>(0);
+  const [formSalePrice, setFormSalePrice] = useState<number | string>('');
   const [formSaleUnit, setFormSaleUnit] = useState('Unit');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -114,12 +114,12 @@ export const Stock: React.FC = () => {
     setModalMode('create');
     setSelectedProduct(null);
     setFormName('');
-    setFormCategory(CATEGORIES_PRODUITS[0] || 'Boissons');
+    setFormCategory('');
     setFormType('finished');
-    setFormStock(0);
-    setFormPurchasePrice(0);
+    setFormStock('');
+    setFormPurchasePrice('');
     setFormPurchaseUnit('Kg');
-    setFormSalePrice(0);
+    setFormSalePrice('');
     setFormSaleUnit('Bouteille');
     setShowModal(true);
   };
@@ -162,7 +162,7 @@ export const Stock: React.FC = () => {
     };
 
     if (modalMode === 'edit') {
-      await db.inventory.put(payload);
+      await setDocument('inventory', payload.id, payload);
       await logAction('update', 'stock', `Produit '${payload.name}' mis à jour (Stock: ${payload.stock}, Prix: ${payload.salePrice} F)`, payload.id);
       showToast('Produit mis à jour dans l\'inventaire.', 'success');
       setShowModal(false);
@@ -173,7 +173,7 @@ export const Stock: React.FC = () => {
         showToast('Ce produit existe déjà.', 'warning');
         return;
       }
-      await db.inventory.add(payload);
+      await setDocument('inventory', payload.id, payload);
       await logAction('create', 'stock', `Nouveau produit '${payload.name}' créé (Stock: ${payload.stock}, Prix: ${payload.salePrice} F)`, payload.id);
       
       if (isBatchMode) {
@@ -194,8 +194,6 @@ export const Stock: React.FC = () => {
         setShowModal(false);
       }
     }
-
-    syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
   };
 
   const deleteProduct = async (id: number) => {
@@ -205,10 +203,9 @@ export const Stock: React.FC = () => {
     }
     if (confirm('Voulez-vous supprimer ce produit de l\'inventaire ?')) {
       const prod = products.find(p => p.id === id);
-      await db.inventory.delete(id);
+      await deleteDocument('inventory', id);
       await logAction('delete', 'stock', `Produit '${prod?.name || id}' supprimé du stock`, id);
       showToast('Produit supprimé.', 'success');
-      syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
     }
   };
 
@@ -218,10 +215,9 @@ export const Stock: React.FC = () => {
       return;
     }
     const newStock = Math.max(0, p.stock + delta);
-    await db.inventory.update(p.id, { stock: newStock });
+    await updateDocument('inventory', p.id, { stock: newStock });
     await logAction('update', 'stock', `Stock ajusté de ${delta > 0 ? '+' : ''}${delta} pour '${p.name}' (Nouveau stock: ${newStock})`, p.id);
     showToast(`Stock ajusté pour ${p.name} : ${newStock}`, 'success');
-    syncUpImmediate().catch(err => console.warn('POS background sync failed', err));
   };
 
   const { exportInventoryPDF, exportInventoryXLSX } = useExports();
@@ -283,11 +279,12 @@ export const Stock: React.FC = () => {
           const purchaseUnit = purchaseUnitIdx !== -1 ? String(row[purchaseUnitIdx] || 'Kg') : 'Kg';
           const saleUnit = saleUnitIdx !== -1 ? String(row[saleUnitIdx] || 'Unit') : 'Unit';
 
-          // Put product in Dexie directly
+          // Put product in Firestore
           const exists = products.find(p => p.name.toUpperCase() === name.toUpperCase());
+          const targetId = exists ? exists.id : now + i;
           
-          await db.inventory.put({
-            id: exists ? exists.id : now + i,
+          await setDocument('inventory', targetId, {
+            id: targetId,
             name,
             category,
             type,
@@ -304,7 +301,6 @@ export const Stock: React.FC = () => {
         if (addedCount > 0) {
           await logAction('create', 'stock', `Importation Excel : ${addedCount} produit(s) importé(s)/mis à jour`);
           showToast(`${addedCount} produits importés/mis à jour.`, 'success');
-          syncUpImmediate().catch((err: any) => console.warn('POS background sync failed', err));
         }
       } catch (err) {
         showToast('Erreur lors du traitement Excel.', 'error');

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Expense, Income } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { Expense, Income, Product, Supplier, Client, DailyRecord, Quote } from '../types/database';
+import { setDocument, updateDocument, deleteDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   CreditCard, Search, Filter, Plus, Edit2, Trash2, 
@@ -9,7 +10,6 @@ import {
 } from 'lucide-react';
 import { CATEGORIES_DEPENSES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
-import { syncUpImmediate } from '../services/syncEngine';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
@@ -25,13 +25,13 @@ export const Transactions: React.FC = () => {
   const [isBatchMode, toggleBatchMode] = useBatchMode();
   
   // Tables
-  const expenses = useLiveQuery(() => db.expenses.toArray()) || [];
-  const incomes = useLiveQuery(() => db.income.toArray()) || [];
-  const products = useLiveQuery(() => db.inventory.toArray()) || [];
-  const suppliers = useLiveQuery(() => db.suppliers.toArray()) || [];
-  const clients = useLiveQuery(() => db.clients.toArray()) || [];
-  const dailyRecords = useLiveQuery(() => db.dailyRecords.toArray()) || [];
-  const quotes = useLiveQuery(() => db.quotes.toArray()) || [];
+  const expenses = useCollection<Expense>('expenses');
+  const incomes = useCollection<Income>('income');
+  const products = useCollection<Product>('inventory');
+  const suppliers = useCollection<Supplier>('suppliers');
+  const clients = useCollection<Client>('clients');
+  const dailyRecords = useCollection<DailyRecord>('dailyRecords');
+  const quotes = useCollection<Quote>('quotes');
 
   // Extract unique expense categories dynamically from database (expenses) & default list
   const dbExpenseCategories = useMemo(() => {
@@ -76,20 +76,20 @@ export const Transactions: React.FC = () => {
 
   // Form Fields - Expense
   const [expDate, setExpDate] = useState(new Date().toISOString().split('T')[0]);
-  const [expAmount, setExpAmount] = useState<number>(0);
-  const [expCategory, setExpCategory] = useState(CATEGORIES_DEPENSES[0] || 'Divers');
+  const [expAmount, setExpAmount] = useState<number | string>('');
+  const [expCategory, setExpCategory] = useState('');
   const [expDesc, setExpDesc] = useState('');
   const [expType, setExpType] = useState<'general' | 'purchase'>('general');
   const [expProdName, setExpProdName] = useState('');
   const [expSupplier, setExpSupplier] = useState('');
-  const [expTransportCost, setExpTransportCost] = useState<number>(0);
-  const [expLossPercent, setExpLossPercent] = useState<number>(0);
+  const [expTransportCost, setExpTransportCost] = useState<number | string>('');
+  const [expLossPercent, setExpLossPercent] = useState<number | string>('');
   const [expPaymentType, setExpPaymentType] = useState<'total' | 'partial'>('total');
-  const [expPaidAmount, setExpPaidAmount] = useState<number>(0);
+  const [expPaidAmount, setExpPaidAmount] = useState<number | string>('');
 
   // Form Fields - Income
   const [incDate, setIncDate] = useState(new Date().toISOString().split('T')[0]);
-  const [incAmount, setIncAmount] = useState<number>(0);
+  const [incAmount, setIncAmount] = useState<number | string>('');
   const [incReceivedBy, setIncReceivedBy] = useState('');
   const [incSource, setIncSource] = useState('');
   const [incDesc, setIncDesc] = useState('');
@@ -160,16 +160,16 @@ export const Transactions: React.FC = () => {
     setExpenseMode('create');
     setSelectedExpense(null);
     setExpDate(new Date().toISOString().split('T')[0]);
-    setExpAmount(0);
-    setExpCategory(dbExpenseCategories[0] || 'Divers');
+    setExpAmount('');
+    setExpCategory('');
     setExpDesc('');
     setExpType('general');
     setExpProdName('');
     setExpSupplier('');
-    setExpTransportCost(0);
-    setExpLossPercent(0);
+    setExpTransportCost('');
+    setExpLossPercent('');
     setExpPaymentType('total');
-    setExpPaidAmount(0);
+    setExpPaidAmount('');
     setShowExpenseModal(true);
   };
 
@@ -196,72 +196,75 @@ export const Transactions: React.FC = () => {
 
   const saveExpense = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!expDate || expAmount <= 0) {
+    if (!expDate || Number(expAmount) <= 0) {
       showToast('Veuillez renseigner une date et un montant valide.', 'warning');
       return;
     }
 
-    const totalAmount = Number(expAmount);
-    const paid = expPaymentType === 'total' ? totalAmount : Number(expPaidAmount);
-    const remaining = totalAmount - paid;
+    try {
+      const totalAmount = Number(expAmount);
+      const paid = expPaymentType === 'total' ? totalAmount : Number(expPaidAmount);
+      const remaining = totalAmount - paid;
 
-    const payload: Expense = {
-      id: expenseMode === 'edit' && selectedExpense ? selectedExpense.id : Date.now(),
-      date: new Date(expDate + 'T12:00:00').toISOString(),
-      amount: totalAmount,
-      category: expCategory,
-      description: expDesc.trim(),
-      type: expType,
-      productName: expType === 'purchase' ? expProdName : undefined,
-      supplier: expType === 'purchase' ? expSupplier : undefined,
-      transportCost: expType === 'purchase' ? Number(expTransportCost) : undefined,
-      lossPercentage: expType === 'purchase' ? Number(expLossPercent) : undefined,
-      paymentType: expPaymentType,
-      paidAmount: paid,
-      remainingAmount: remaining
-    };
+      const payload: Expense = {
+        id: expenseMode === 'edit' && selectedExpense ? selectedExpense.id : Date.now(),
+        date: new Date(expDate + 'T12:00:00').toISOString(),
+        amount: totalAmount,
+        category: expCategory,
+        description: expDesc.trim(),
+        type: expType,
+        productName: expType === 'purchase' ? expProdName : undefined,
+        supplier: expType === 'purchase' ? expSupplier : undefined,
+        transportCost: expType === 'purchase' ? Number(expTransportCost) : undefined,
+        lossPercentage: expType === 'purchase' ? Number(expLossPercent) : undefined,
+        paymentType: expPaymentType,
+        paidAmount: paid,
+        remainingAmount: remaining
+      };
 
-    // If purchase of raw material, automatically update raw materials logs / stock
-    if (expCategory === 'Matières Premières' && expType === 'purchase' && expProdName) {
-      const arrivedSacks = Number(expAmount) / 5000; // Mock derived bags
-      // Check if product exists in inventory, if so increase stock
-      const p = products.find(prod => prod.name.toUpperCase() === expProdName.toUpperCase());
-      if (p) {
-        await db.inventory.update(p.id, { stock: p.stock + arrivedSacks });
-      }
-      
-      // Add rawMaterials logs entry
-      await db.rawMaterials.put({
-        id: Date.now() + 1,
-        date: payload.date,
-        productName: expProdName,
-        arrivedQty: arrivedSacks,
-        outQty: 0,
-        finalStock: p ? p.stock + arrivedSacks : arrivedSacks,
-        description: `Achat Matière Première : ${expDesc}`
-      });
-    }
-
-    await db.expenses.put(payload);
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
-
-    if (expenseMode === 'create' && isBatchMode) {
-      showToast('Dépense enregistrée (Saisie à la chaîne).', 'success');
-      setExpAmount(0);
-      setExpPaidAmount(0);
-      setExpDesc('');
-      setExpSupplier('');
-      setExpProdName('');
-      setTimeout(() => {
-        const el = document.getElementById('expense-amount') as HTMLInputElement;
-        if (el) {
-          el.focus();
-          el.select();
+      // If purchase of raw material, automatically update raw materials logs / stock
+      if (expCategory === 'Matières Premières' && expType === 'purchase' && expProdName) {
+        const arrivedSacks = Number(expAmount) / 5000;
+        const p = products.find(prod => prod.name.toUpperCase() === expProdName.toUpperCase());
+        if (p) {
+          await updateDocument('inventory', p.id, { stock: p.stock + arrivedSacks });
         }
-      }, 100);
-    } else {
-      showToast('Dépense enregistrée.', 'success');
-      setShowExpenseModal(false);
+        
+        const rawMatId = Date.now() + 1;
+        await setDocument('rawMaterials', rawMatId, {
+          id: rawMatId,
+          date: payload.date,
+          productName: expProdName,
+          arrivedQty: arrivedSacks,
+          outQty: 0,
+          finalStock: p ? p.stock + arrivedSacks : arrivedSacks,
+          description: `Achat Matière Première : ${expDesc}`
+        });
+      }
+
+      await setDocument('expenses', payload.id, payload);
+
+      if (expenseMode === 'create' && isBatchMode) {
+        showToast('Dépense enregistrée (Saisie à la chaîne).', 'success');
+        setExpAmount(0);
+        setExpPaidAmount(0);
+        setExpDesc('');
+        setExpSupplier('');
+        setExpProdName('');
+        setTimeout(() => {
+          const el = document.getElementById('expense-amount') as HTMLInputElement;
+          if (el) {
+            el.focus();
+            el.select();
+          }
+        }, 100);
+      } else {
+        showToast(expenseMode === 'edit' ? 'Dépense modifiée avec succès.' : 'Dépense enregistrée.', 'success');
+        setShowExpenseModal(false);
+      }
+    } catch (err: any) {
+      console.error('Error saving expense:', err);
+      showToast(err.message || 'Échec de l\'enregistrement de la dépense.', 'error');
     }
   };
 
@@ -271,9 +274,8 @@ export const Transactions: React.FC = () => {
       return;
     }
     if (confirm('Voulez-vous supprimer cette dépense ?')) {
-      await db.expenses.delete(id);
+      await deleteDocument('expenses', id);
       showToast('Dépense supprimée.', 'success');
-      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -287,7 +289,7 @@ export const Transactions: React.FC = () => {
     setIncomeMode('create');
     setSelectedIncome(null);
     setIncDate(new Date().toISOString().split('T')[0]);
-    setIncAmount(0);
+    setIncAmount('');
     setIncReceivedBy('');
     setIncSource('');
     setIncDesc('');
@@ -311,7 +313,7 @@ export const Transactions: React.FC = () => {
 
   const saveIncome = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!incDate || incAmount <= 0 || !incReceivedBy) {
+    if (!incDate || Number(incAmount) <= 0 || !incReceivedBy) {
       showToast('Champs requis invalides.', 'warning');
       return;
     }
@@ -325,8 +327,7 @@ export const Transactions: React.FC = () => {
       description: incDesc.trim()
     };
 
-    await db.income.put(payload);
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    await setDocument('income', payload.id, payload);
 
     if (incomeMode === 'create' && isBatchMode) {
       showToast('Rentrée d\'argent enregistrée (Saisie à la chaîne).', 'success');
@@ -351,9 +352,8 @@ export const Transactions: React.FC = () => {
       return;
     }
     if (confirm('Voulez-vous supprimer cette rentrée d\'argent ?')) {
-      await db.income.delete(id);
+      await deleteDocument('income', id);
       showToast('Rentrée d\'argent supprimée.', 'success');
-      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -395,13 +395,12 @@ export const Transactions: React.FC = () => {
     };
 
     if (partnerType === 'client') {
-      await db.clients.put(payload);
+      await setDocument('clients', id, payload);
     } else {
-      await db.suppliers.put(payload);
+      await setDocument('suppliers', id, payload);
     }
 
     showToast(`Partenaire ${partnerType === 'client' ? 'Client' : 'Fournisseur'} sauvegardé.`, 'success');
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
 
     if (partnerMode === 'create' && isBatchMode) {
       setPartnerName('');
@@ -424,12 +423,11 @@ export const Transactions: React.FC = () => {
     }
     if (confirm(`Voulez-vous supprimer ce ${type === 'client' ? 'client' : 'fournisseur'} ?`)) {
       if (type === 'client') {
-        await db.clients.delete(id);
+        await deleteDocument('clients', id);
       } else {
-        await db.suppliers.delete(id);
+        await deleteDocument('suppliers', id);
       }
       showToast('Partenaire supprimé.', 'success');
-      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -909,7 +907,7 @@ export const Transactions: React.FC = () => {
                       id="expense-remaining-amount"
                       type="number"
                       readOnly
-                      value={Math.max(0, expAmount - expPaidAmount)}
+                      value={Math.max(0, Number(expAmount || 0) - Number(expPaidAmount || 0))}
                       className="form-input font-mono font-bold text-sm bg-red-50 dark:bg-red-950/20 text-red-500 cursor-not-allowed"
                     />
                   </div>

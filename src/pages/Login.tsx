@@ -90,7 +90,7 @@ export const Login: React.FC = () => {
             </div>
           )}
 
-          <form className="space-y-6" onSubmit={handleSubmit}>
+          <form className="space-y-6" onSubmit={handleSubmit} autoComplete="off">
             <div>
               <label htmlFor="email" className="form-label text-slate-400">
                 Adresse e-mail
@@ -104,6 +104,7 @@ export const Login: React.FC = () => {
                   type="email"
                   required
                   disabled={loading}
+                  autoComplete="off"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
                   className="form-input pl-11 bg-slate-900/50 border-slate-800 focus:border-brand/80 text-white placeholder-slate-500"
@@ -125,6 +126,7 @@ export const Login: React.FC = () => {
                   type="password"
                   required
                   disabled={loading}
+                  autoComplete="new-password"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
                   className="form-input pl-11 bg-slate-900/50 border-slate-800 focus:border-brand/80 text-white placeholder-slate-500"

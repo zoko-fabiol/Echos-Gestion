@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, UserAccount, ActionLog } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { UserAccount, ActionLog } from '../types/database';
+import { setDocument, deleteDocument, updateDocument } from '../services/firestoreService';
 import { useAuth, hashString } from '../context/AuthContext';
 import { 
   ShieldAlert, UserCheck, UserX, Plus, Edit2, 
@@ -11,22 +12,20 @@ import {
   Clock, PlusCircle, Search, Filter, Bot
 } from 'lucide-react';
 import { showToast } from '../components/ui/Toast';
-import { doc, setDoc, deleteDoc } from 'firebase/firestore';
-import { firestore } from '../config/firebase';
-import { syncUp } from '../services/syncEngine';
 import { logAction } from '../services/logService';
 import { Modal } from '../components/ui/Modal';
 
 export const Comptes: React.FC = () => {
   const { currentUser, hasAccess } = useAuth();
   
-  const users = useLiveQuery(() => db.userAccounts.toArray()) || [];
+  const users = useCollection<UserAccount>('userAccounts');
 
   // Sub tab control
   const [activeSubTab, setActiveSubTab] = useState<'accounts' | 'logs'>('accounts');
 
   // Logs query & filters
-  const logs = useLiveQuery(() => db.actionLogs.orderBy('timestamp').reverse().toArray()) || [];
+  const logsList = useCollection<ActionLog>('actionLogs');
+  const logs = useMemo(() => [...logsList].sort((a, b) => b.timestamp - a.timestamp), [logsList]);
   const [logsSearch, setLogsSearch] = useState('');
   const [logsActionFilter, setLogsActionFilter] = useState('all');
   const [logsTabFilter, setLogsTabFilter] = useState('all');
@@ -259,20 +258,8 @@ export const Comptes: React.FC = () => {
       }
     };
 
-    // Save in Dexie
-    await db.userAccounts.put(payload);
-
-    // Save in Firestore for verification
-    const userDocRef = doc(firestore, 'userAccounts', uid);
-    const syncUser = { ...payload };
-    delete syncUser.hashedToken; // Keep token local only
-    delete syncUser.lastEmailVerificationCheck;
-
-    await setDoc(userDocRef, {
-      ...syncUser,
-      updatedAt: Date.now(),
-      updatedBy: currentUser?.uid || 'admin'
-    }, { merge: true });
+    // Save in Firestore
+    await setDocument('userAccounts', uid, payload);
 
     await logAction(
       modalMode === 'edit' ? 'update' : 'create',
@@ -283,9 +270,6 @@ export const Comptes: React.FC = () => {
 
     showToast(modalMode === 'edit' ? 'Utilisateur mis à jour !' : 'Nouvel utilisateur créé !', 'success');
     setShowModal(false);
-    
-    // Trigger syncup
-    syncUp().catch(err => console.warn('POS background sync failed', err));
   };
 
   const toggleStatus = async (user: UserAccount) => {
@@ -296,12 +280,7 @@ export const Comptes: React.FC = () => {
     }
 
     const nextStatus = user.status === 'active' ? 'inactive' : 'active';
-    await db.userAccounts.update(user.uid, { status: nextStatus });
-    
-    await setDoc(doc(firestore, 'userAccounts', user.uid), {
-      status: nextStatus,
-      updatedAt: Date.now()
-    }, { merge: true });
+    await updateDocument('userAccounts', user.uid, { status: nextStatus, updatedAt: Date.now() });
 
     await logAction(
       'update',
@@ -311,7 +290,6 @@ export const Comptes: React.FC = () => {
     );
 
     showToast(`Compte de ${user.email} ${nextStatus === 'active' ? 'activé' : 'désactivé'}.`, 'success');
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   const deleteLog = async (logId: string) => {
@@ -321,9 +299,8 @@ export const Comptes: React.FC = () => {
     }
     if (confirm("Supprimer cette entrée de l'historique ?")) {
       try {
-        await db.actionLogs.delete(logId);
+        await deleteDocument('actionLogs', logId);
         showToast("Log supprimé de l'historique.", 'success');
-        syncUp().catch(err => console.warn('Background sync failed', err));
       } catch (err) {
         showToast("Erreur lors de la suppression du log.", 'error');
       }
@@ -338,11 +315,9 @@ export const Comptes: React.FC = () => {
     }
 
     if (confirm(`Supprimer définitivement le compte de ${user.email} ?`)) {
-      await db.userAccounts.delete(user.uid);
-      await deleteDoc(doc(firestore, 'userAccounts', user.uid));
+      await deleteDocument('userAccounts', user.uid);
       await logAction('delete', 'comptes', `Compte de ${user.email} supprimé définitivement`, user.uid);
       showToast('Compte utilisateur supprimé.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
     }
   };
 

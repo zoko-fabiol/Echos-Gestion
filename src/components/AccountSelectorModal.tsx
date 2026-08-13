@@ -67,6 +67,36 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
     setPin(prev => prev.slice(0, -1));
   };
 
+  // Keyboard listener for physical keyboard typing
+  React.useEffect(() => {
+    if (!selectedProfile) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      let num = '';
+      if (e.key >= '0' && e.key <= '9') {
+        num = e.key;
+      } else if (e.code && e.code.startsWith('Numpad') && e.code.length === 7) {
+        const n = e.code.replace('Numpad', '');
+        if (n >= '0' && n <= '9') num = n;
+      }
+
+      if (num) {
+        handleKeyPress(num);
+      } else if (e.key === 'Backspace') {
+        handleBackspace();
+      } else if (e.key === 'Escape') {
+        setSelectedProfile(null);
+        setError('');
+        setPin('');
+      } else if (e.key === 'Delete' || e.key.toLowerCase() === 'c') {
+        setPin('');
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedProfile, pin]);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-fade-in">
       <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100">

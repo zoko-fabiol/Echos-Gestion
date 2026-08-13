@@ -9,7 +9,7 @@ const { utils, writeFile } = XLSXStyle;
 import { showToast } from '../components/ui/Toast';
 import { getDateSuffix, MONTHS_FR, removeAccents } from './exportRHHelpers';
 
-import type { RhEmployee } from '../db/database';
+import type { RhEmployee } from '../types/database';
 
 // ================================================================
 // DESIGN SYSTEM

@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, DailyRecord, Quote } from '../db/database';
+import { useCollection, useRhAppData } from '../hooks/useFirestore';
+import { DailyRecord, Quote } from '../types/database';
+import { deleteDocument, setDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Users, Calendar, Coins, ArrowUpRight, BarChart3, 
@@ -9,7 +10,6 @@ import {
 } from 'lucide-react';
 import { SITES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
-import { syncUp } from '../services/syncEngine';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
@@ -42,15 +42,15 @@ export const DashboardRH: React.FC = () => {
   const { hasAccess } = useAuth();
   const { generateInvoicePDF } = useExports();
 
-  // Dexie Queries - RH
-  const rhData = useLiveQuery(() => db.rhAppData.get('rh_app_data'));
-  const employees = rhData?.value?.employees || [];
-  const attendance = rhData?.value?.attendance || {};
-  const payrollExtras = rhData?.value?.payrollExtras || {};
+  // Firestore Queries - RH
+  const rhData = useRhAppData();
+  const employees = rhData?.employees || [];
+  const attendance = rhData?.attendance || {};
+  const payrollExtras = rhData?.payrollExtras || {};
 
-  // Dexie Queries - Bilan & Commercial
-  const dailyRecords = useLiveQuery(() => db.dailyRecords.toArray()) || [];
-  const quotes = useLiveQuery(() => db.quotes.toArray()) || [];
+  // Firestore Queries - Bilan & Commercial
+  const dailyRecords = useCollection<DailyRecord>('dailyRecords');
+  const quotes = useCollection<Quote>('quotes');
 
   // Local States for Bilan/Sales section
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,8 +63,8 @@ export const DashboardRH: React.FC = () => {
   const [previewType, setPreviewType] = useState<'sale' | 'delivery'>('sale');
 
   // --- RH METRICS & CALCULATIONS ---
-  const totalEmployees = employees.length;
   const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+  const totalEmployees = activeEmployees.length;
   const activeCount = activeEmployees.length;
 
   const currentYear = new Date().getFullYear();
@@ -219,9 +219,8 @@ export const DashboardRH: React.FC = () => {
       return;
     }
     if (confirm("Supprimer cet historique de vente ? Le stock NE sera PAS rétabli.")) {
-      await db.dailyRecords.delete(id);
+      await deleteDocument('dailyRecords', id);
       showToast("Historique de vente supprimé.", 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -232,9 +231,8 @@ export const DashboardRH: React.FC = () => {
       return;
     }
     if (confirm("Supprimer ce bon de livraison ?")) {
-      await db.quotes.delete(id);
+      await deleteDocument('quotes', id);
       showToast("Bon de livraison supprimé.", 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -246,7 +244,7 @@ export const DashboardRH: React.FC = () => {
           ...record,
           date: updated.date,
         };
-        await db.dailyRecords.put(payload);
+        await setDocument('dailyRecords', payload.id, payload);
       }
     } else {
       const quote = quotes.find(q => q.id === updated.id);
@@ -257,11 +255,10 @@ export const DashboardRH: React.FC = () => {
           clientPhone: updated.clientPhone || quote.clientPhone,
           date: updated.date
         };
-        await db.quotes.put(payload);
+        await setDocument('quotes', payload.id, payload);
       }
     }
     setSelectedRecord(null);
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   // --- CHART CONFIGS ---

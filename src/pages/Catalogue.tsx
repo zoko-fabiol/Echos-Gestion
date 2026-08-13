@@ -1,6 +1,6 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Product } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { Product } from '../types/database';
 import { Search, Filter, AlertTriangle, AlertCircle, ShoppingCart } from 'lucide-react';
 import { CATEGORIES_PRODUITS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -11,7 +11,7 @@ interface CatalogueProps {
 }
 
 export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
-  const products = useLiveQuery(() => db.inventory.toArray()) || [];
+  const products = useCollection<Product>('inventory');
 
   // Extract unique categories from actual database products & fallback to defaults
   const dbCategories = useMemo(() => {

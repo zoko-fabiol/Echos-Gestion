@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Production, RawMaterial } from '../db/database';
+import { useCollection } from '../hooks/useFirestore';
+import { Production, RawMaterial, Product } from '../types/database';
+import { setDocument, deleteDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Factory, Search, Filter, Plus, Edit2, Trash2, 
@@ -11,7 +12,6 @@ import { showToast } from '../components/ui/Toast';
 import { utils, writeFile } from 'xlsx';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
-import { syncUpImmediate } from '../services/syncEngine';
 import { MONTHS } from '../config/constants';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
@@ -21,10 +21,10 @@ export const ProductionPage: React.FC = () => {
   const { hasAccess } = useAuth();
   const [isBatchMode, toggleBatchMode] = useBatchMode();
 
-  // Dexie Tables
-  const productions = useLiveQuery(() => db.productions.toArray()) || [];
-  const rawMaterials = useLiveQuery(() => db.rawMaterials.toArray()) || [];
-  const products = useLiveQuery(() => db.inventory.toArray()) || [];
+  // Firestore Collections
+  const productions = useCollection<Production>('productions');
+  const rawMaterials = useCollection<RawMaterial>('rawMaterials');
+  const products = useCollection<Product>('inventory');
 
   // Active view: 'production' (Production sessions) or 'raw' (Raw material logs)
   const [activeTab, setActiveTab] = useState<'production' | 'raw'>('raw');
@@ -143,8 +143,7 @@ export const ProductionPage: React.FC = () => {
       timestamp: prodMode === 'edit' && selectedProd ? selectedProd.timestamp : Date.now()
     };
 
-    await db.productions.put(payload);
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    await setDocument('productions', payload.id, payload);
 
     if (prodMode === 'create' && isBatchMode) {
       showToast('Session de production enregistrée (Saisie à la chaîne).', 'success');
@@ -168,9 +167,8 @@ export const ProductionPage: React.FC = () => {
       return;
     }
     if (confirm('Supprimer cette session de production ?')) {
-      await db.productions.delete(id);
+      await deleteDocument('productions', id);
       showToast('Session supprimée.', 'success');
-      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
     }
   };
 
@@ -233,8 +231,7 @@ export const ProductionPage: React.FC = () => {
       timestamp: rawMode === 'edit' && selectedRaw ? selectedRaw.timestamp : Date.now()
     };
 
-    await db.rawMaterials.put(payload);
-    syncUpImmediate().catch((err: any) => console.warn('Background sync failed', err));
+    await setDocument('rawMaterials', payload.id, payload);
 
     if (rawMode === 'create' && isBatchMode) {
       showToast('Entrée/Sortie matière enregistrée (Saisie à la chaîne).', 'success');
@@ -260,9 +257,8 @@ export const ProductionPage: React.FC = () => {
       return;
     }
     if (confirm('Supprimer cette ligne de matière première ?')) {
-      await db.rawMaterials.delete(id);
+      await deleteDocument('rawMaterials', id);
       showToast('Ligne supprimée.', 'success');
-      syncUpImmediate().catch((err: any) => console.warn('Background sync failed', err));
     }
   };
 

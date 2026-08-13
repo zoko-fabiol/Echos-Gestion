@@ -1,24 +1,32 @@
-import { db } from '../db/database';
 import { showToast } from '../components/ui/Toast';
-import { getObjectHash, syncUp } from './syncEngine';
+import { getCollectionDocs, getRhAppData, saveRhAppData, setDocument } from './firestoreService';
+import { RhAppDataPayload, RhEmployee } from '../types/database';
 
 export async function backupToJSON(): Promise<void> {
   try {
-    const data: Record<string, any[]> = {};
+    const data: Record<string, any> = {};
     
-    // Gather all tables
-    data.inventory = await db.inventory.toArray();
-    data.dailyRecords = await db.dailyRecords.toArray();
-    data.expenses = await db.expenses.toArray();
-    data.clients = await db.clients.toArray();
-    data.suppliers = await db.suppliers.toArray();
-    data.quotes = await db.quotes.toArray();
-    data.income = await db.income.toArray();
-    data.productions = await db.productions.toArray();
-    data.rawMaterials = await db.rawMaterials.toArray();
-    data.appSettings = await db.appSettings.toArray();
-    data.rhAppData = await db.rhAppData.toArray();
-    data.userAccounts = await db.userAccounts.toArray();
+    // Gather all collections from Firestore
+    data.inventory = await getCollectionDocs('inventory');
+    data.dailyRecords = await getCollectionDocs('dailyRecords');
+    data.expenses = await getCollectionDocs('expenses');
+    data.clients = await getCollectionDocs('clients');
+    data.suppliers = await getCollectionDocs('suppliers');
+    data.quotes = await getCollectionDocs('quotes');
+    data.income = await getCollectionDocs('income');
+    data.productions = await getCollectionDocs('productions');
+    data.rawMaterials = await getCollectionDocs('rawMaterials');
+    data.appSettings = await getCollectionDocs('appSettings');
+    data.userAccounts = await getCollectionDocs('userAccounts');
+    
+    const rhData = await getRhAppData();
+    if (rhData) {
+      data.rhAppData = [{ key: 'rh_app_data', value: rhData }];
+      data.employees = rhData.employees;
+      data.attendance = rhData.attendance;
+      data.payrollExtras = rhData.payrollExtras;
+      data.visibleSundays = rhData.visibleSundays;
+    }
 
     const jsonString = JSON.stringify(data, null, 2);
     const blob = new Blob([jsonString], { type: 'application/json' });
@@ -49,83 +57,63 @@ export async function restoreFromJSON(file: File): Promise<RestoreResult> {
         const text = e.target?.result as string;
         const data = JSON.parse(text);
         
-        // Check if it is an RH backup
-        const isRHBackup = !!(data.employees || data.attendance || data.payrollExtras);
-        const isFullBackup = !!(data.inventory && data.dailyRecords && data.expenses);
-
-        if (!isRHBackup && !isFullBackup) {
-          throw new Error('Format de fichier de sauvegarde invalide.');
-        }
-
-        if (isRHBackup) {
-          const payload = {
+        // Extract RH payload if present
+        let rhPayload: RhAppDataPayload | null = null;
+        if (data.rhAppData && Array.isArray(data.rhAppData) && data.rhAppData.length > 0) {
+          const first = data.rhAppData[0];
+          rhPayload = ((first && typeof first === 'object' && 'value' in first) ? first.value : first) as RhAppDataPayload;
+        } else if (data.employees || data.attendance || data.payrollExtras) {
+          rhPayload = {
             employees: data.employees || [],
             attendance: data.attendance || {},
             payrollExtras: data.payrollExtras || {},
             visibleSundays: data.visibleSundays || []
           };
-          await db.rhAppData.put({ key: 'rh_app_data', value: payload });
-          localStorage.setItem('synchash_rhAppData_current', getObjectHash(payload));
-          resolve({ type: 'rh' });
-          return;
         }
 
-        // Salary protection: keep current rhAppData local wages intact
-        const existingRH = await db.rhAppData.get('rh_app_data');
+        const hasRHData = !!(rhPayload && (rhPayload.employees?.length > 0 || Object.keys(rhPayload.attendance || {}).length > 0));
+        const hasPOSData = !!(
+          (data.inventory && data.inventory.length > 0) || 
+          (data.dailyRecords && data.dailyRecords.length > 0) || 
+          (data.expenses && data.expenses.length > 0)
+        );
 
-        await db.transaction('rw', [
-          db.inventory, db.dailyRecords, db.expenses, db.clients, 
-          db.suppliers, db.quotes, db.income, db.productions, 
-          db.rawMaterials, db.appSettings, db.rhAppData, db.userAccounts
-        ], async () => {
-          if (data.inventory) { await db.inventory.clear(); await db.inventory.bulkPut(data.inventory); }
-          if (data.dailyRecords) { await db.dailyRecords.clear(); await db.dailyRecords.bulkPut(data.dailyRecords); }
-          if (data.expenses) { await db.expenses.clear(); await db.expenses.bulkPut(data.expenses); }
-          if (data.clients) { await db.clients.clear(); await db.clients.bulkPut(data.clients); }
-          if (data.suppliers) { await db.suppliers.clear(); await db.suppliers.bulkPut(data.suppliers); }
-          if (data.quotes) { await db.quotes.clear(); await db.quotes.bulkPut(data.quotes); }
-          if (data.income) { await db.income.clear(); await db.income.bulkPut(data.income); }
-          if (data.productions) { await db.productions.clear(); await db.productions.bulkPut(data.productions); }
-          if (data.rawMaterials) { await db.rawMaterials.clear(); await db.rawMaterials.bulkPut(data.rawMaterials); }
-          let appSettings = data.appSettings;
-          if (!appSettings || appSettings.length === 0) {
-            appSettings = [];
-            const now = Date.now();
-            if (data.companyInfo) appSettings.push({ key: 'stock_expert_company', value: data.companyInfo, timestamp: now });
-            if (data.logo) appSettings.push({ key: 'stock_expert_logo', value: data.logo, timestamp: now });
-            if (data.theme) appSettings.push({ key: 'stock_expert_theme', value: data.theme, timestamp: now });
-            if (data.themeColor) appSettings.push({ key: 'stock_expert_theme_color', value: data.themeColor, timestamp: now });
-          }
-          if (appSettings.length > 0) { await db.appSettings.clear(); await db.appSettings.bulkPut(appSettings); }
-          if (data.userAccounts) { await db.userAccounts.clear(); await db.userAccounts.bulkPut(data.userAccounts); }
-          
-          // Restore RH app data from the imported backup JSON
-          if (data.rhAppData && data.rhAppData.length > 0) {
-            await db.rhAppData.clear();
-            await db.rhAppData.bulkPut(data.rhAppData);
-          } else if (data.employees || data.attendance) {
-            const payload = {
-              key: 'rh_app_data',
-              value: {
-                employees: data.employees || [],
-                attendance: data.attendance || {},
-                payrollExtras: data.payrollExtras || {},
-                visibleSundays: data.visibleSundays || []
+        if (!hasRHData && !hasPOSData) {
+          throw new Error('Format de fichier de sauvegarde invalide.');
+        }
+
+        // Restore RH data if present
+        if (rhPayload) {
+          await saveRhAppData(rhPayload);
+        }
+
+        // Restore POS / Full collections if present
+        if (hasPOSData) {
+          const collectionsMap: Record<string, any[]> = {
+            inventory: data.inventory || [],
+            dailyRecords: data.dailyRecords || [],
+            expenses: data.expenses || [],
+            clients: data.clients || [],
+            suppliers: data.suppliers || [],
+            quotes: data.quotes || [],
+            income: data.income || [],
+            productions: data.productions || [],
+            rawMaterials: data.rawMaterials || [],
+            userAccounts: data.userAccounts || [],
+            appSettings: data.appSettings || []
+          };
+
+          for (const [collName, items] of Object.entries(collectionsMap)) {
+            for (const item of items) {
+              const id = item.id || item.uid || item.key;
+              if (id !== undefined) {
+                await setDocument(collName, id, item);
               }
-            };
-            await db.rhAppData.clear();
-            await db.rhAppData.put(payload);
+            }
           }
-        });
-
-        // Do not cache hashes locally, instead upload the restored data directly to Firestore
-        try {
-          await syncUp();
-        } catch (syncErr) {
-          console.warn('[Backup] Sync up after restore failed, will retry later:', syncErr);
         }
 
-        resolve({ type: 'full' });
+        resolve({ type: hasPOSData ? 'full' : 'rh' });
       } catch (err: any) {
         reject(new Error(err.message || 'Restauration échouée.'));
       }
@@ -134,7 +122,6 @@ export async function restoreFromJSON(file: File): Promise<RestoreResult> {
     reader.readAsText(file);
   });
 }
-
 
 export async function importEmployeesFromCSV(file: File): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -158,8 +145,8 @@ export async function importEmployeesFromCSV(file: File): Promise<number> {
 
         if (nomIdx === -1) throw new Error('Le header doit au moins contenir une colonne "Nom".');
 
-        const rhData = await db.rhAppData.get('rh_app_data');
-        const employees = rhData?.value?.employees ? [...rhData.value.employees] : [];
+        const rhData = await getRhAppData();
+        const employees: RhEmployee[] = rhData?.employees ? [...rhData.employees] : [];
         let addedCount = 0;
 
         for (let i = 1; i < lines.length; i++) {
@@ -176,15 +163,15 @@ export async function importEmployeesFromCSV(file: File): Promise<number> {
           );
 
           if (!exists) {
-            const newEmp = {
+            const newEmp: RhEmployee = {
               id: Date.now() + i,
               nom,
               prenom,
               site: siteIdx !== -1 ? cols[siteIdx] || 'Principal' : 'Principal',
-              type: (typeIdx !== -1 && cols[typeIdx]?.toLowerCase().includes('temp')) ? 'temporaire' : 'permanent' as 'permanent' | 'temporaire',
+              type: (typeIdx !== -1 && cols[typeIdx]?.toLowerCase().includes('temp')) ? 'temporaire' : 'permanent',
               salaireBase: salaireIdx !== -1 ? Number(cols[salaireIdx]) || 0 : 0,
               contact: contactIdx !== -1 ? cols[contactIdx] || '' : '',
-              statut: 'actif' as 'actif' | 'renvoye',
+              statut: 'actif',
               dateRenvoi: null,
               dateEmbauche: new Date().toISOString().split('T')[0]
             };
@@ -193,18 +180,13 @@ export async function importEmployeesFromCSV(file: File): Promise<number> {
           }
         }
 
-        // Save updated employees array back to Dexie rhAppData
-        const updatedRH = {
-          key: 'rh_app_data',
-          value: {
-            employees,
-            attendance: rhData?.value?.attendance || {},
-            payrollExtras: rhData?.value?.payrollExtras || {},
-            visibleSundays: rhData?.value?.visibleSundays || []
-          }
-        };
+        await saveRhAppData({
+          employees,
+          attendance: rhData?.attendance || {},
+          payrollExtras: rhData?.payrollExtras || {},
+          visibleSundays: rhData?.visibleSundays || []
+        });
 
-        await db.rhAppData.put(updatedRH);
         resolve(addedCount);
       } catch (err: any) {
         reject(err);

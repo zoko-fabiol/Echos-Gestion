@@ -3,11 +3,19 @@
 // Hook React exposant toutes les fonctions d'export (Stock + RH)
 // ============================================================
 
-import { useLiveQuery } from 'dexie-react-hooks';
+import { useCollection, useRhAppData } from './useFirestore';
 import { useAuth } from '../context/AuthContext';
-import { db } from '../db/database';
 import { showToast } from '../components/ui/Toast';
 import { logAction } from '../services/logService';
+import { 
+  Product, 
+  DailyRecord, 
+  Expense, 
+  Income, 
+  Production, 
+  RawMaterial, 
+  Client 
+} from '../types/database';
 
 // --- Imports Stock / Commercial ---
 import {
@@ -46,6 +54,8 @@ import {
   exportAttendanceXLSX,
 } from '../utils/exportRHXLSX';
 
+import { exportPersonnelDOCX } from '../utils/docxGenerator';
+
 // ----------------------------------------------------------------
 // useExports – hook principal
 // ----------------------------------------------------------------
@@ -53,19 +63,19 @@ export function useExports() {
   const { currentUser } = useAuth();
 
   // Données commerciales
-  const inventory = useLiveQuery(() => db.inventory.toArray(), []) ?? [];
-  const dailyRecords = useLiveQuery(() => db.dailyRecords.toArray(), []) ?? [];
-  const expenses = useLiveQuery(() => db.expenses.toArray(), []) ?? [];
-  const income = useLiveQuery(() => db.income.toArray(), []) ?? [];
-  const productions = useLiveQuery(() => db.productions.toArray(), []) ?? [];
-  const rawMaterials = useLiveQuery(() => db.rawMaterials.toArray(), []) ?? [];
-  const clients = useLiveQuery(() => db.clients.toArray(), []) ?? [];
+  const inventory = useCollection<Product>('inventory');
+  const dailyRecords = useCollection<DailyRecord>('dailyRecords');
+  const expenses = useCollection<Expense>('expenses');
+  const income = useCollection<Income>('income');
+  const productions = useCollection<Production>('productions');
+  const rawMaterials = useCollection<RawMaterial>('rawMaterials');
+  const clients = useCollection<Client>('clients');
 
   // Données RH
-  const rhData = useLiveQuery(() => db.rhAppData.get('rh_app_data'));
-  const employees = rhData?.value?.employees ?? [];
-  const attendance = rhData?.value?.attendance ?? {};
-  const payrollExtras = rhData?.value?.payrollExtras ?? {};
+  const rhData = useRhAppData();
+  const employees = rhData?.employees ?? [];
+  const attendance = rhData?.attendance ?? {};
+  const payrollExtras = rhData?.payrollExtras ?? {};
 
   /** Vérifie que l'utilisateur est admin pour les exports sensibles */
   const checkAdmin = (): boolean => {
@@ -157,10 +167,15 @@ export function useExports() {
       return exportIncomeXLSX(income, filter);
     },
 
-    // ============ PDF RH ============
+    // ============ PDF / DOCX RH ============
     exportPersonnelPDF: (options?: any) => {
       logAction('export', 'rh', `Export PDF du registre du personnel`);
       return exportPersonnelPDF(employees, options);
+    },
+
+    exportPersonnelDOCX: (options?: any) => {
+      logAction('export', 'rh', `Export DOCX (Word) du registre du personnel`);
+      return exportPersonnelDOCX(employees, options);
     },
 
     exportAttendancePDF: (filters: { year: number; month: number }) => {

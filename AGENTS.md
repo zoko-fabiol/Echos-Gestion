@@ -2,7 +2,7 @@
 
 ## 🏢 Présentation du Projet
 
-**Echo Gestion v2.0** est une application web de gestion d'entreprise complète (RH, Stock, Caisse, Production, Comptabilité) construite avec **React + Vite + TypeScript**, packagée en **application desktop Electron** (Windows). Elle fonctionne en mode **hybride online/offline** grâce à une base locale IndexedDB (Dexie) synchronisée avec **Firebase Firestore**.
+**Echo Gestion v2.0** est une application web de gestion d'entreprise complète (RH, Stock, Caisse, Production, Comptabilité) construite avec **React + Vite + TypeScript**, packagée en **application desktop Electron** (Windows). Elle fonctionne en mode **hybride online/offline** grâce à la **persistance hors-ligne native de Firebase Firestore** (`persistentLocalCache`).
 
 ---
 
@@ -14,8 +14,7 @@
 | Build Tool | Vite 5 |
 | Desktop Shell | Electron 43 |
 | CSS | Tailwind CSS 3 |
-| Base de données locale | Dexie (IndexedDB) |
-| Base de données cloud | Firebase Firestore |
+| Base de données | Firebase Firestore (avec Cache Hors-Ligne Native Persistent) |
 | Authentification | Firebase Auth (Email/Password + Microsoft SSO) |
 | Stockage fichiers | Firebase Storage |
 | IA Copilote | Mistral AI (mistral-large-latest + pixtral-12b-2409) |
@@ -32,18 +31,19 @@ src/
 ├── index.css                  # Styles globaux Tailwind + variables CSS (--brand-color)
 ├── main.tsx                   # Montage React DOM
 ├── config/
-│   ├── firebase.ts            # Init Firebase App, Auth, Firestore, Storage
+│   ├── firebase.ts            # Init Firebase App, Auth, Firestore (Cache persistent), Storage
 │   └── constants.ts           # SITES, MOIS, CATEGORIES, clés localStorage/AppSettings
+├── types/
+│   └── database.ts            # Types & Interfaces TS des modèles de données
 ├── context/
 │   └── AuthContext.tsx        # Gestion auth (login email/Microsoft, sessions, PIN, rôles)
-├── db/
-│   └── database.ts            # Schéma Dexie (toutes les tables et types TS)
 ├── services/
-│   ├── syncEngine.ts          # Synchronisation bidirectionnelle Dexie ↔ Firestore
+│   ├── firestoreService.ts    # Service d'accès CRUD direct Firestore & helpers
 │   ├── backupService.ts       # Export/Import JSON + Import CSV employés
 │   ├── mistralService.ts      # Client Mistral AI (tools, function calling, vision)
 │   └── pdfGenerator.ts        # Utilitaires de génération PDF (en-tête marque, pied de page)
 ├── hooks/
+│   ├── useFirestore.ts        # Hooks réactifs Firestore (useCollection, useDocument, useRhAppData)
 │   └── useExports.ts          # Hook centralisé pour tous les exports PDF/Excel
 ├── utils/
 │   └── exportHelpers.ts       # Fonctions communes des exports (header PDF, footer)
@@ -117,7 +117,7 @@ npm run electron:build
 
 ## 🗄️ Base de Données
 
-### Tables Dexie (IndexedDB local)
+### Collections Firestore & Cache Hors-Ligne Native
 | Table | Description |
 |---|---|
 | `inventory` | Produits du catalogue |
@@ -208,7 +208,7 @@ Tous les exports passent par le hook `useExports.ts`. Les rapports disponibles s
 ## 🧪 Règles de Développement pour les Agents
 
 1. **Ne jamais casser la compilation TypeScript** — toujours vérifier avec `npm run build` avant de terminer.
-2. **Ne pas modifier le schéma Dexie** (`src/db/database.ts`) sans incrémenter le numéro de version de la base et sans gérer la migration.
+2. **Base de données 100% Firebase Firestore** — Toutes les opérations CRUD passent par `src/services/firestoreService.ts` et les hooks `useFirestore.ts` avec cache hors-ligne natif persistent (`persistentLocalCache`).
 3. **Ajouter un nouvel onglet** → déclarer dans `TabId` (AuthContext), `Layout.tsx` (navigation) et le `switch` de `renderActivePage()` dans `App.tsx`.
 4. **Clé API Mistral** → toujours chargée depuis Firestore, jamais en dur dans le code.
 5. **Exports PDF/Excel** → toujours passer par `useExports.ts` et `exportHelpers.ts` pour respecter la charte graphique.

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { db } from '../db/database';
+import { getAppSetting } from '../services/firestoreService';
 import { showToast } from '../components/ui/Toast';
 import { backupToJSON } from '../services/backupService';
 
@@ -19,9 +19,9 @@ export function useBackupScheduler() {
   // Load scheduler config from settings
   useEffect(() => {
     const loadSchedule = async () => {
-      const stored = await db.appSettings.get('backup_schedule');
-      if (stored && stored.value) {
-        setSchedule(stored.value);
+      const storedVal = await getAppSetting('backup_schedule');
+      if (storedVal) {
+        setSchedule(storedVal);
       }
     };
     loadSchedule();

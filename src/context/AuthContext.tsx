@@ -10,8 +10,8 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, setDoc, collection, addDoc, getDocs } from 'firebase/firestore';
 import { auth, firestore, getMicrosoftProvider, ALLOWED_EMAIL_DOMAINS, MICROSOFT_TENANT_ID } from '../config/firebase';
-import { db, UserAccount } from '../db/database';
-import { startRealtimeSync, stopRealtimeSync, syncDown, clearSyncHashes } from '../services/syncEngine';
+import { UserAccount } from '../types/database';
+import { getDocument, setDocument, getCollectionDocs } from '../services/firestoreService';
 
 // --- SHA-256 SECURE OFFLINE HELPER ---
 
@@ -207,13 +207,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // Retrieve account details
-    let fullUser = await db.userAccounts.get(targetUid);
-    if (!fullUser && isOnline) {
-      try {
-        const docSnap = await getDoc(doc(firestore, 'userAccounts', targetUid));
-        if (docSnap.exists()) fullUser = docSnap.data() as UserAccount;
-      } catch (err) {}
-    }
+    let fullUser = await getDocument<UserAccount>('userAccounts', targetUid);
 
     if (!fullUser) {
       fullUser = {
@@ -241,17 +235,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updateSavedProfiles(fullUser);
     localStorage.setItem('stock_expert_user_session', JSON.stringify(fullUser));
 
-    // Restart real-time sync for the new account context
-    // Clear old account's sync hashes first so the new syncDown applies all remote data correctly
-    stopRealtimeSync();
-    clearSyncHashes();
-    try {
-      await syncDown();
-    } catch (e) {
-      console.warn('[Auth] switchAccount syncDown failed', e);
-    }
-    startRealtimeSync();
-
     touchActivity();
     resetInactivityTimer();
     return { success: true };
@@ -278,16 +261,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: Date.now()
     };
 
-    await db.userAccounts.put(updatedUser);
-    if (isOnline) {
-      try {
-        await setDoc(doc(firestore, 'userAccounts', currentUser.uid), {
-          pinHash,
-          pinEnabled: true,
-          updatedAt: Date.now()
-        }, { merge: true });
-      } catch (e) {}
-    }
+    await setDocument('userAccounts', currentUser.uid, updatedUser);
 
     setCurrentUser(updatedUser);
     setSecuritySettings(prev => ({ ...prev, pinHash, pinEnabled: true }));
@@ -351,7 +325,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: Date.now()
             };
             await setDoc(docRef, defaultUser);
-            await db.userAccounts.put(defaultUser);
+            await setDocument('userAccounts', defaultUser.uid, defaultUser);
             docSnap = await getDoc(docRef);
           }
 
@@ -359,7 +333,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const userProfile = docSnap.data() as UserAccount;
             // check active
             if (userProfile.status === 'active') {
-              const cached = await db.userAccounts.get(firebaseUser.uid);
+              const cached = await getDocument<UserAccount>('userAccounts', firebaseUser.uid);
               if (cached) {
                 userProfile.hashedToken = cached.hashedToken;
                 userProfile.lastEmailVerificationCheck = cached.lastEmailVerificationCheck;
@@ -377,15 +351,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   }
                 } catch (e) {}
               }
-
-              // IMMEDIATELY pull remote company data so colleague sees existing items!
-              try {
-                await syncDown();
-              } catch (syncErr) {
-                console.warn('[Auth] Initial syncDown failed, falling back to local cache', syncErr);
-              }
-
-              startRealtimeSync();
             } else {
               await signOut(auth);
               setCurrentUser(null);
@@ -425,7 +390,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       unsubAuth();
-      stopRealtimeSync();
     };
   }, []);
 
@@ -542,13 +506,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           userProfile.lastEmailVerificationCheck = Date.now();
           (userProfile as any).emailVerified = true;
 
-          await db.userAccounts.put(userProfile);
+          await setDocument('userAccounts', userProfile.uid, userProfile);
           setCurrentUser(userProfile);
           setIsLoggedIn(true);
           setShowAccountSelector(false);
           updateSavedProfiles(userProfile);
           localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
-          startRealtimeSync();
         } catch (authErr: any) {
           // If network error (offline WebView state or server unreachable), fallback to offline mode
           const isNetworkError = 
@@ -569,7 +532,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (useOfflineFallback) {
         // --- OFFLINE / FALLBACK AUTH ---
-        const cachedUsers = await db.userAccounts.toArray();
+        const cachedUsers = await getCollectionDocs<UserAccount>('userAccounts');
         let profile = cachedUsers.find(u => u.email.toLowerCase() === email);
 
         if (!profile) {
@@ -587,7 +550,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: Date.now(),
               updatedAt: Date.now()
             };
-            await db.userAccounts.put(profile);
+            await setDocument('userAccounts', profile.uid, profile);
           } else {
             throw new Error('Compte non trouvé localement. Veuillez vous connecter en ligne au moins une fois.');
           }
@@ -693,10 +656,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const isFirstUser = usersSnap.empty;
 
         // Check if the email is already stored locally with a specific role
-        const localUser = await db.userAccounts
-          .where('email')
-          .equalsIgnoreCase(email)
-          .first();
+        const allAccounts = await getCollectionDocs<UserAccount>('userAccounts');
+        const localUser = allAccounts.find(u => (u.email || '').toLowerCase() === email);
 
         let assignedRole: UserAccount['role'] = 'lecteur'; // default for echosdechezmoi
         if (isFirstUser) {
@@ -723,18 +684,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error('Ce compte a été désactivé par l\'administrateur.');
       }
 
-      // Offline Token (hashed so we can auth offline next time via email+password fallback)
+      // Offline Token
       const localHashedToken = await hashString(email + '_microsoft_oauth_bypass_password');
       userProfile.hashedToken = localHashedToken;
       userProfile.lastEmailVerificationCheck = Date.now();
 
-      await db.userAccounts.put(userProfile);
+      await setDocument('userAccounts', userProfile.uid, userProfile);
       setCurrentUser(userProfile);
       setIsLoggedIn(true);
       setShowAccountSelector(false);
       updateSavedProfiles(userProfile);
       localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
-      startRealtimeSync();
 
       touchActivity();
       resetInactivityTimer();
@@ -788,13 +748,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         (updated as any).emailVerified = true;
         updated.lastEmailVerificationCheck = Date.now();
         
-        await db.userAccounts.put(updated);
+        await setDocument('userAccounts', updated.uid, updated);
         setCurrentUser(updated);
         setEmailVerificationRequired(false);
         setIsLoggedIn(true);
         localStorage.setItem('stock_expert_user_session', JSON.stringify(updated));
         
-        startRealtimeSync();
         touchActivity();
         resetInactivityTimer();
         return true;
@@ -829,10 +788,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsAppLocked(false);
     
     localStorage.removeItem('stock_expert_user_session');
-    
-    stopRealtimeSync();
-    // Purge all sync hashes so next account login gets fresh Firestore data
-    clearSyncHashes();
     
     try {
       await signOut(auth);

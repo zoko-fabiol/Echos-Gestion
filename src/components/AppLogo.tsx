@@ -3,17 +3,16 @@ import { useAppLogo } from '../hooks/useAppLogo';
 
 interface AppLogoProps {
   size?: number;        // taille en pixels (défaut: 36)
-  fallback?: React.ReactNode;  // contenu si pas de logo
+  fallback?: React.ReactNode;
   className?: string;
 }
 
 /**
  * Composant logo d'entreprise — toujours circulaire via inline style.
- * Récupère automatiquement le logo configuré dans les paramètres.
+ * Récupère automatiquement le logo configuré ou utilise le logo officiel Echos De Chez Moi.
  */
 export const AppLogo: React.FC<AppLogoProps> = ({ 
   size = 36, 
-  fallback,
   className = ''
 }) => {
   const appLogo = useAppLogo();
@@ -42,13 +41,9 @@ export const AppLogo: React.FC<AppLogoProps> = ({
     display: 'block',
   };
 
-  if (appLogo) {
-    return (
-      <div style={containerStyle} className={className}>
-        <img src={appLogo} alt="Logo" style={imgStyle} />
-      </div>
-    );
-  }
-
-  return <>{fallback}</> || null;
+  return (
+    <div style={containerStyle} className={className}>
+      <img src={appLogo} alt="Logo Echos De Chez Moi" style={imgStyle} />
+    </div>
+  );
 };

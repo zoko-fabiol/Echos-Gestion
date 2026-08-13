@@ -1,4 +1,4 @@
-import { db } from '../db/database';
+import { setDocument } from './firestoreService';
 import { auth } from '../config/firebase';
 
 /**
@@ -39,7 +39,7 @@ export async function logAction(
       targetId: targetId !== undefined ? String(targetId) : undefined
     };
 
-    await db.actionLogs.put(logEntry);
+    await setDocument('actionLogs', logEntry.id, logEntry);
   } catch (err) {
     console.error('Erreur lors de l\'enregistrement du log d\'activité:', err);
   }

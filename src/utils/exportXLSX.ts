@@ -18,7 +18,7 @@ import {
 
 import { showToast } from '../components/ui/Toast';
 
-import type { Product, DailyRecord, Expense, Income, Production, RawMaterial } from '../db/database';
+import type { Product, DailyRecord, Expense, Income, Production, RawMaterial } from '../types/database';
 
 // ================================================================
 // DESIGN SYSTEM – couleurs, polices et styles partagés

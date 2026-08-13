@@ -1,11 +1,12 @@
 import React, { useState, useRef } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, RhEmployee, RhAppDataPayload } from '../db/database';
+import { useRhAppData } from '../hooks/useFirestore';
+import { RhEmployee, RhAppDataPayload } from '../types/database';
+import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Plus, Edit2, Trash2, Search, Filter, 
   Upload, Save, X, Phone, MapPin, 
-  User, CreditCard, CalendarDays
+  User, CreditCard, CalendarDays, Users, UserX, RotateCcw, UserMinus, UserCheck
 } from 'lucide-react';
 import { SITES } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -15,7 +16,6 @@ import { ExportButton } from '../components/ExportButton';
 import { ExportPersonnelModal } from '../components/ExportPersonnelModal';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
-import { syncUpImmediate } from '../services/syncEngine';
 
 
 // --- EMPLOYEES COMPONENT ---
@@ -23,14 +23,15 @@ import { syncUpImmediate } from '../services/syncEngine';
 export const Employees: React.FC = () => {
   const { hasAccess } = useAuth();
   const [isBatchMode, toggleBatchMode] = useBatchMode();
-  const rhData = useLiveQuery(() => db.rhAppData.get('rh_app_data'));
+  const rhData = useRhAppData();
   
-  const employees = rhData?.value?.employees || [];
-  const attendance = rhData?.value?.attendance || {};
-  const payrollExtras = rhData?.value?.payrollExtras || {};
-  const visibleSundays = rhData?.value?.visibleSundays || [];
+  const employees = rhData?.employees || [];
+  const attendance = rhData?.attendance || {};
+  const payrollExtras = rhData?.payrollExtras || {};
+  const visibleSundays = rhData?.visibleSundays || [];
 
   // State
+  const [activeSubTab, setActiveSubTab] = useState<'actifs' | 'licencies'>('actifs');
   const [searchTerm, setSearchTerm] = useState('');
   const [filterSite, setFilterSite] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'permanent' | 'temporaire'>('all');
@@ -140,8 +141,7 @@ export const Employees: React.FC = () => {
       visibleSundays
     };
 
-    await db.rhAppData.put({ key: 'rh_app_data', value });
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    await saveRhAppData(value);
     
     if (modalMode === 'create' && isBatchMode) {
       showToast('Employé ajouté avec succès (Saisie à la chaîne).', 'success');
@@ -177,15 +177,65 @@ export const Employees: React.FC = () => {
         payrollExtras,
         visibleSundays
       };
-      await db.rhAppData.put({ key: 'rh_app_data', value });
-      syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+      await saveRhAppData(value);
       showToast('Employé supprimé.', 'success');
+    }
+  };
+
+  const dismissEmployee = async (emp: RhEmployee) => {
+    if (!hasAccess('employes', 'edit')) {
+      showToast('Opération non autorisée en lecture seule.', 'error');
+      return;
+    }
+    if (confirm(`Voulez-vous licencier ${emp.nom} ${emp.prenom} ? Il/Elle sera transféré(e) dans la section Licenciés et retiré(e) des effectifs actifs.`)) {
+      const updatedEmployees = employees.map(e => 
+        e.id === emp.id 
+          ? { ...e, statut: 'renvoye' as const, dateRenvoi: new Date().toISOString().split('T')[0] } 
+          : e
+      );
+      const value: RhAppDataPayload = {
+        employees: updatedEmployees,
+        attendance,
+        payrollExtras,
+        visibleSundays
+      };
+      await saveRhAppData(value);
+      showToast(`${emp.nom} ${emp.prenom} a été transféré(e) dans les licenciés.`, 'info');
+    }
+  };
+
+  const rehireEmployee = async (emp: RhEmployee) => {
+    if (!hasAccess('employes', 'edit')) {
+      showToast('Opération non autorisée en lecture seule.', 'error');
+      return;
+    }
+    if (confirm(`Voulez-vous réintégrer ${emp.nom} ${emp.prenom} dans les effectifs actifs ?`)) {
+      const updatedEmployees = employees.map(e => 
+        e.id === emp.id 
+          ? { ...e, statut: 'actif' as const, dateRenvoi: null } 
+          : e
+      );
+      const value: RhAppDataPayload = {
+        employees: updatedEmployees,
+        attendance,
+        payrollExtras,
+        visibleSundays
+      };
+      await saveRhAppData(value);
+      showToast(`${emp.nom} ${emp.prenom} a été réintégré(e) dans les effectifs actifs !`, 'success');
     }
   };
 
   // --- FILTERS & SEARCH ---
 
+  const activeCount = employees.filter(e => e.statut !== 'renvoye').length;
+  const dismissedCount = employees.filter(e => e.statut === 'renvoye').length;
+
   const filteredEmployees = employees.filter(emp => {
+    const isDismissed = emp.statut === 'renvoye';
+    if (activeSubTab === 'actifs' && isDismissed) return false;
+    if (activeSubTab === 'licencies' && !isDismissed) return false;
+
     const matchesSearch = 
       `${emp.nom} ${emp.prenom}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
       emp.contact.includes(searchTerm) ||
@@ -287,7 +337,7 @@ export const Employees: React.FC = () => {
             payrollExtras,
             visibleSundays
           };
-          await db.rhAppData.put({ key: 'rh_app_data', value });
+          await saveRhAppData(value);
           showToast(`${addedCount} employés importés ! (${dupCount} doublons ignorés)`, 'success');
         } else {
           showToast('Aucun nouvel employé importé (doublons ou données manquantes).', 'warning');
@@ -301,10 +351,47 @@ export const Employees: React.FC = () => {
   };
 
   const [showExportModal, setShowExportModal] = useState(false);
-  const { exportPersonnelPDF, exportPersonnelXLSX } = useExports();
+  const { exportPersonnelPDF, exportPersonnelDOCX, exportPersonnelXLSX } = useExports();
 
   return (
     <div className="flex flex-col gap-6 animate-fade-scale">
+      
+      {/* Sub-Tabs Bar: Actifs vs Licenciés */}
+      <div className="flex items-center gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+        <button
+          onClick={() => setActiveSubTab('actifs')}
+          className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-xl transition-all ${
+            activeSubTab === 'actifs'
+              ? 'bg-emerald-800 text-white shadow-md shadow-emerald-800/20'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <Users className="w-4 h-4" />
+          <span>Effectifs Actifs</span>
+          <span className={`px-2 py-0.5 text-xs font-mono font-extrabold rounded-full ${
+            activeSubTab === 'actifs' ? 'bg-emerald-700 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+          }`}>
+            {activeCount}
+          </span>
+        </button>
+
+        <button
+          onClick={() => setActiveSubTab('licencies')}
+          className={`flex items-center gap-2 px-4 py-2 text-sm font-bold rounded-xl transition-all ${
+            activeSubTab === 'licencies'
+              ? 'bg-red-700 text-white shadow-md shadow-red-700/20'
+              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
+          }`}
+        >
+          <UserX className="w-4 h-4" />
+          <span>Licenciés & Anciens Employés</span>
+          <span className={`px-2 py-0.5 text-xs font-mono font-extrabold rounded-full ${
+            activeSubTab === 'licencies' ? 'bg-red-800 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+          }`}>
+            {dismissedCount}
+          </span>
+        </button>
+      </div>
       
       {/* Action Header panel */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -441,12 +528,33 @@ export const Employees: React.FC = () => {
                         <button
                           onClick={() => openEditModal(emp)}
                           className="p-1 text-slate-400 hover:text-brand dark:hover:text-brand-light transition-colors"
+                          title="Modifier l'employé"
                         >
                           <Edit2 className="w-4 h-4" />
                         </button>
+
+                        {emp.statut === 'actif' ? (
+                          <button
+                            onClick={() => dismissEmployee(emp)}
+                            className="p-1 text-slate-400 hover:text-amber-600 transition-colors"
+                            title="Licencier / Transférer aux archives"
+                          >
+                            <UserMinus className="w-4 h-4" />
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => rehireEmployee(emp)}
+                            className="p-1 text-emerald-500 hover:text-emerald-700 transition-colors"
+                            title="Réintégrer dans les effectifs actifs"
+                          >
+                            <RotateCcw className="w-4 h-4" />
+                          </button>
+                        )}
+
                         <button
                           onClick={() => deleteEmployee(emp.id)}
                           className="p-1 text-slate-400 hover:text-red-600 transition-colors"
+                          title="Supprimer définitivement"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -503,18 +611,37 @@ export const Employees: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Edit/Delete Actions */}
-                <div className="border-t border-slate-100 dark:border-slate-800/80 pt-3 mt-1 flex justify-end gap-3">
+                {/* Edit/Licencier/Delete Actions */}
+                <div className="border-t border-slate-100 dark:border-slate-800/80 pt-3 mt-1 flex items-center justify-end gap-3">
                   <button
                     onClick={() => openEditModal(emp)}
-                    className="flex items-center gap-1.5 text-xs font-semibold text-brand"
+                    className="flex items-center gap-1 text-xs font-semibold text-brand"
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                     Modifier
                   </button>
+
+                  {emp.statut === 'actif' ? (
+                    <button
+                      onClick={() => dismissEmployee(emp)}
+                      className="flex items-center gap-1 text-xs font-semibold text-amber-600 hover:text-amber-700"
+                    >
+                      <UserMinus className="w-3.5 h-3.5" />
+                      Licencier
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => rehireEmployee(emp)}
+                      className="flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:text-emerald-700"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Réintégrer
+                    </button>
+                  )}
+
                   <button
                     onClick={() => deleteEmployee(emp.id)}
-                    className="flex items-center gap-1.5 text-xs font-semibold text-red-500 hover:text-red-700"
+                    className="flex items-center gap-1 text-xs font-semibold text-red-500 hover:text-red-700"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                     Supprimer
@@ -676,6 +803,13 @@ export const Employees: React.FC = () => {
           onClose={() => setShowExportModal(false)}
           onExport={(selectedCols, customCols) =>
             exportPersonnelPDF({
+              exportColumns: selectedCols,
+              customColumns: customCols,
+              filters: { site: filterSite, type: filterType },
+            })
+          }
+          onExportDocx={(selectedCols, customCols) =>
+            exportPersonnelDOCX({
               exportColumns: selectedCols,
               customColumns: customCols,
               filters: { site: filterSite, type: filterType },

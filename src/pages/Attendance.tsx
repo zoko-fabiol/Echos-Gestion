@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, RhEmployee, RhAppDataPayload } from '../db/database';
+import { useRhAppData } from '../hooks/useFirestore';
+import { RhEmployee, RhAppDataPayload } from '../types/database';
+import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   CalendarDays, Check, X, AlertTriangle, ChevronLeft, 
@@ -11,16 +12,15 @@ import { showToast } from '../components/ui/Toast';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { logAction } from '../services/logService';
-import { syncUpImmediate } from '../services/syncEngine';
 
 export const Attendance: React.FC = () => {
   const { hasAccess } = useAuth();
-  const rhData = useLiveQuery(() => db.rhAppData.get('rh_app_data'));
+  const rhData = useRhAppData();
   
-  const employees = rhData?.value?.employees || [];
-  const attendance = rhData?.value?.attendance || {};
-  const payrollExtras = rhData?.value?.payrollExtras || {};
-  const visibleSundays = rhData?.value?.visibleSundays || [];
+  const employees = rhData?.employees || [];
+  const attendance = rhData?.attendance || {};
+  const payrollExtras = rhData?.payrollExtras || {};
+  const visibleSundays = rhData?.visibleSundays || [];
 
   // Filters State
   const [selectedSite, setSelectedSite] = useState(SITES[0] || '');
@@ -112,8 +112,7 @@ export const Attendance: React.FC = () => {
       visibleSundays
     };
 
-    await db.rhAppData.put({ key: 'rh_app_data', value });
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    await saveRhAppData(value);
     await logAction('update', 'pointage', `Pointage de ${emp.nom} ${emp.prenom} modifié pour le ${day}/${selectedMonth + 1}/${selectedYear} : ${getStatusText(nextStatus)}`, emp.id);
   };
 
@@ -145,8 +144,7 @@ export const Attendance: React.FC = () => {
       payrollExtras,
       visibleSundays: updatedVisibleSundays
     };
-    await db.rhAppData.put({ key: 'rh_app_data', value });
-    syncUpImmediate().catch(err => console.warn('Background sync failed', err));
+    await saveRhAppData(value);
     await logAction('update', 'pointage', `Visibilité du dimanche ${day}/${selectedMonth + 1}/${selectedYear} modifiée`);
   };
 

@@ -5,3 +5,7 @@ declare module 'firebase/auth';
 declare module 'firebase/firestore';
 declare module 'firebase/storage';
 declare module 'xlsx';
+declare module '*.png';
+declare module '*.jpg';
+declare module '*.jpeg';
+declare module '*.svg';

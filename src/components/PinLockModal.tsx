@@ -19,8 +19,15 @@ export const PinLockModal: React.FC = () => {
     if (!isAppLocked) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      let num = '';
       if (e.key >= '0' && e.key <= '9') {
-        const num = e.key;
+        num = e.key;
+      } else if (e.code && e.code.startsWith('Numpad') && e.code.length === 7) {
+        const n = e.code.replace('Numpad', '');
+        if (n >= '0' && n <= '9') num = n;
+      }
+
+      if (num) {
         setDigits(prev => {
           const next = [...prev];
           const emptyIdx = next.findIndex(d => d === '');
@@ -38,6 +45,8 @@ export const PinLockModal: React.FC = () => {
           }
           return next;
         });
+      } else if (e.key === 'Escape' || e.key === 'Delete' || e.key.toLowerCase() === 'c') {
+        setDigits(['', '', '', '']);
       }
     };
 

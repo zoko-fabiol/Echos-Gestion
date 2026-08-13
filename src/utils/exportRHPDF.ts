@@ -17,7 +17,7 @@ import {
 
 import { showToast } from '../components/ui/Toast';
 
-import type { RhEmployee } from '../db/database';
+import type { RhEmployee } from '../types/database';
 
 // ----------------------------------------------------------------
 // Types locaux

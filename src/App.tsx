@@ -6,9 +6,15 @@ import { PinLockModal } from './components/PinLockModal';
 import { PinVerifyModal } from './components/PinVerifyModal';
 import { PinSetupModal } from './components/PinSetupModal';
 import { AccountSelectorModal } from './components/AccountSelectorModal';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db, Product } from './db/database';
+import { useAppSetting } from './hooks/useFirestore';
 import { THEME_COLOR_KEY, DEFAULT_THEME_COLOR } from './config/constants';
+import { Product } from './types/database';
+import { getCollectionDocs, setDocument, deleteDocument, getRhAppData, saveRhAppData } from './services/firestoreService';
+import { initializeMistral } from './services/mistralService';
+import { useExports } from './hooks/useExports';
+import jsPDF from 'jspdf';
+import 'jspdf-autotable';
+import { addPDFHeader, addPDFFooter, tableHeadStyles } from './utils/exportHelpers';
 
 // --- PAGE COMPONENTS ---
 import { Login } from './pages/Login';
@@ -24,13 +30,6 @@ import { ProductionPage } from './pages/Production';
 import { Comptes } from './pages/Comptes';
 import { SettingsPage } from './pages/Settings';
 import { AICopilotChat } from './components/AICopilotChat';
-import { trackDeletedDocs } from './services/syncEngine';
-import { initializeMistral } from './services/mistralService';
-import { useExports } from './hooks/useExports';
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
-import { addPDFHeader, addPDFFooter, tableHeadStyles } from './utils/exportHelpers';
-import { getObjectHash, syncUp } from './services/syncEngine';
 
 import { App as CapApp } from '@capacitor/app';
 
@@ -42,7 +41,6 @@ const AppContent: React.FC = () => {
   const [forceLoginView, setForceLoginView] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [cart, setCart] = useState<(Product & { qty: number })[]>([]);
-  const [dbLoading, setDbLoading] = useState(true);
   const { 
     exportAttendancePDF, exportAttendanceXLSX,
     exportPersonnelPDF, exportPersonnelXLSX,
@@ -237,88 +235,62 @@ const AppContent: React.FC = () => {
             return `id_${x.id}`;
           };
 
-          await db.transaction('rw', [
-            db.inventory, db.dailyRecords, db.expenses, db.clients, 
-            db.suppliers, db.quotes, db.income, db.productions, 
-            db.rawMaterials
-          ], async () => {
-            const syncTableSmart = async (tableName: string, importedItems: any[]) => {
-              if (!shouldSync(tableName) || !importedItems || !Array.isArray(importedItems)) return;
-              const table = (db as any)[tableName];
-              const localItems: any[] = await table.toArray();
+          const syncTableSmart = async (tableName: string, importedItems: any[]) => {
+            if (!shouldSync(tableName) || !importedItems || !Array.isArray(importedItems)) return;
+            const localItems: any[] = await getCollectionDocs(tableName);
 
-              // Carte des éléments locaux par clé naturelle
-              const localKeyMap = new Map<string, any>();
-              localItems.forEach(item => {
-                const k = getKeyForTable(tableName, item);
-                if (k) localKeyMap.set(k, item);
-              });
+            // Carte des éléments locaux par clé naturelle
+            const localKeyMap = new Map<string, any>();
+            localItems.forEach(item => {
+              const k = getKeyForTable(tableName, item);
+              if (k) localKeyMap.set(k, item);
+            });
 
-              // Dédoublonnage du fichier d'importation lui-même
-              const importedKeyMap = new Map<string, any>();
-              importedItems.forEach(item => {
-                const k = getKeyForTable(tableName, item);
-                if (k && !importedKeyMap.has(k)) {
-                  importedKeyMap.set(k, item);
-                }
-              });
-
-              // 1. SUPPRESSION : Tout élément local n'existant pas dans le fichier importé est supprimé de cette section
-              const toDeleteIds: (number | string)[] = [];
-              localItems.forEach(localItem => {
-                const k = getKeyForTable(tableName, localItem);
-                if (k && !importedKeyMap.has(k)) {
-                  toDeleteIds.push(localItem.id);
-                }
-              });
-
-              if (toDeleteIds.length > 0) {
-                await table.bulkDelete(toDeleteIds);
-                trackDeletedDocs(tableName, toDeleteIds);
-                deletedCount += toDeleteIds.length;
+            // Dédoublonnage du fichier d'importation lui-même
+            const importedKeyMap = new Map<string, any>();
+            importedItems.forEach(item => {
+              const k = getKeyForTable(tableName, item);
+              if (k && !importedKeyMap.has(k)) {
+                importedKeyMap.set(k, item);
               }
+            });
 
-              // 2. INSERTION / MISE À JOUR : Réutiliser les IDs locaux existants pour écraser sans créer de doublon
-              const itemsToPut: any[] = [];
-              importedKeyMap.forEach((importedItem, key) => {
-                const existingLocal = localKeyMap.get(key);
-                if (existingLocal) {
-                  itemsToPut.push({
-                    ...importedItem,
-                    id: existingLocal.id
-                  });
-                } else {
-                  itemsToPut.push(importedItem);
-                }
-              });
-
-              if (itemsToPut.length > 0) {
-                await table.bulkPut(itemsToPut);
+            // 1. SUPPRESSION : Tout élément local n'existant pas dans le fichier importé est supprimé
+            for (const localItem of localItems) {
+              const k = getKeyForTable(tableName, localItem);
+              if (k && !importedKeyMap.has(k)) {
+                await deleteDocument(tableName, localItem.id);
+                deletedCount++;
               }
+            }
 
-              mergedCount += itemsToPut.length;
-            };
+            // 2. INSERTION / MISE À JOUR
+            for (const [key, importedItem] of Array.from(importedKeyMap.entries())) {
+              const existingLocal = localKeyMap.get(key);
+              const itemToPut = existingLocal ? { ...importedItem, id: existingLocal.id } : importedItem;
+              await setDocument(tableName, itemToPut.id, itemToPut);
+              mergedCount++;
+            }
+          };
 
-            if (backup.inventory) await syncTableSmart('inventory', backup.inventory);
-            if (backup.dailyRecords) await syncTableSmart('dailyRecords', backup.dailyRecords);
-            if (backup.expenses) await syncTableSmart('expenses', backup.expenses);
-            if (backup.clients) await syncTableSmart('clients', backup.clients);
-            if (backup.suppliers) await syncTableSmart('suppliers', backup.suppliers);
-            if (backup.quotes) await syncTableSmart('quotes', backup.quotes);
-            if (backup.income) await syncTableSmart('income', backup.income);
-            if (backup.productions) await syncTableSmart('productions', backup.productions);
-            if (backup.rawMaterials) await syncTableSmart('rawMaterials', backup.rawMaterials);
-          });
+          if (backup.inventory) await syncTableSmart('inventory', backup.inventory);
+          if (backup.dailyRecords) await syncTableSmart('dailyRecords', backup.dailyRecords);
+          if (backup.expenses) await syncTableSmart('expenses', backup.expenses);
+          if (backup.clients) await syncTableSmart('clients', backup.clients);
+          if (backup.suppliers) await syncTableSmart('suppliers', backup.suppliers);
+          if (backup.quotes) await syncTableSmart('quotes', backup.quotes);
+          if (backup.income) await syncTableSmart('income', backup.income);
+          if (backup.productions) await syncTableSmart('productions', backup.productions);
+          if (backup.rawMaterials) await syncTableSmart('rawMaterials', backup.rawMaterials);
 
           // Restauration des Employés / RH si la section RH est ciblée
           if (shouldSync('employees') || shouldSync('rhAppData') || shouldSync('personnel')) {
-            const localRH = await db.rhAppData.get('rh_app_data');
+            const localRH = await getRhAppData();
             const backupRHList = backup.rhAppData || [];
             const backupRH = backupRHList.find((x: any) => x.key === 'rh_app_data')?.value || 
                              (backup.employees || backup.attendance ? backup : null);
 
             if (backupRH && backupRH.employees) {
-              // Dédoublonnage des employés par clé (prénom + nom)
               const empMap = new Map<string, any>();
               (backupRH.employees || []).forEach((emp: any) => {
                 const k = `${String(emp.prenom || '').trim().toLowerCase()}_${String(emp.nom || '').trim().toLowerCase()}`;
@@ -327,22 +299,15 @@ const AppContent: React.FC = () => {
               const cleanEmployees = Array.from(empMap.values());
 
               const updatedRHValue = {
-                employees: cleanEmployees, // Restauration miroir stricte
-                attendance: backupRH.attendance || localRH?.value?.attendance || {},
-                payrollExtras: backupRH.payrollExtras || localRH?.value?.payrollExtras || {},
-                visibleSundays: backupRH.visibleSundays || localRH?.value?.visibleSundays || []
+                employees: cleanEmployees,
+                attendance: backupRH.attendance || localRH?.attendance || {},
+                payrollExtras: backupRH.payrollExtras || localRH?.payrollExtras || {},
+                visibleSundays: backupRH.visibleSundays || localRH?.visibleSundays || []
               };
 
-              await db.rhAppData.put({ key: 'rh_app_data', value: updatedRHValue });
+              await saveRhAppData(updatedRHValue);
               mergedCount += cleanEmployees.length;
             }
-          }
-
-          // Trigger syncUp to push clean data to Firestore
-          try {
-            await syncUp();
-          } catch (syncErr) {
-            console.warn('Sync up after restore failed:', syncErr);
           }
 
           showToast(`Restauration terminée : ${mergedCount} éléments conservés/restaurés, ${deletedCount} anciens éléments non présents supprimés.`, 'success');
@@ -366,44 +331,17 @@ const AppContent: React.FC = () => {
     exportRawMaterialPDF, exportRawMaterialXLSX
   ]);
 
-  // 1. Initial Database Loading Block (Dexie local)
-  useEffect(() => {
-    const loadAllLocalTables = async () => {
-      try {
-        await Promise.all([
-          db.inventory.toArray(),
-          db.dailyRecords.toArray(),
-          db.expenses.toArray(),
-          db.clients.toArray(),
-          db.suppliers.toArray(),
-          db.quotes.toArray(),
-          db.income.toArray(),
-          db.productions.toArray(),
-          db.rawMaterials.toArray(),
-          db.rhAppData.toArray(),
-          db.userAccounts.toArray(),
-          db.appSettings.toArray(),
-        ]);
-      } catch (err) {
-        console.error('Dexie local loading failed:', err);
-      } finally {
-        setDbLoading(false);
-      }
-    };
-    loadAllLocalTables();
-  }, []);
-
-  // 2. Dynamic Brand Color & Glassmorphism Injection
-  const colorRecord = useLiveQuery(() => db.appSettings.get(THEME_COLOR_KEY));
-  const glassEnabledRecord = useLiveQuery(() => db.appSettings.get('theme_glass_enabled'));
-  const glassOpacityRecord = useLiveQuery(() => db.appSettings.get('theme_glass_opacity'));
+  // Dynamic Brand Color & Glassmorphism Injection
+  const colorValue = useAppSetting(THEME_COLOR_KEY);
+  const glassEnabledValue = useAppSetting('theme_glass_enabled');
+  const glassOpacityValue = useAppSetting('theme_glass_opacity');
   
   useEffect(() => {
-    const color = colorRecord?.value || DEFAULT_THEME_COLOR;
+    const color = colorValue || DEFAULT_THEME_COLOR;
     document.documentElement.style.setProperty('--brand-color', color);
     
-    const isGlass = glassEnabledRecord?.value === true;
-    const opacity = glassOpacityRecord?.value ?? 0.15;
+    const isGlass = glassEnabledValue === true;
+    const opacity = glassOpacityValue ?? 0.15;
     
     if (isGlass) {
       document.documentElement.style.setProperty('--glass-bg', `rgba(255, 255, 255, ${opacity})`);
@@ -412,7 +350,7 @@ const AppContent: React.FC = () => {
       document.documentElement.style.removeProperty('--glass-bg');
       document.documentElement.style.removeProperty('--glass-border');
     }
-  }, [colorRecord, glassEnabledRecord, glassOpacityRecord]);
+  }, [colorValue, glassEnabledValue, glassOpacityValue]);
 
   // 3. Adjust activeTab if user role changes and they lose access to current tab
   useEffect(() => {
@@ -460,7 +398,7 @@ const AppContent: React.FC = () => {
 
   // --- RENDER CONDITIONALS ---
 
-  if (dbLoading || authLoading) {
+  if (authLoading) {
     return (
       <div className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-4">
         <div className="w-12 h-12 border-4 border-brand border-t-transparent rounded-full animate-spin mb-4"></div>

@@ -1,8 +1,17 @@
 import { doc, getDoc, getDocs, collection, setDoc, updateDoc } from 'firebase/firestore';
 import { firestore } from '../config/firebase';
-import { db } from '../db/database';
-import { syncUp } from './syncEngine';
 import { getItemYearAndMonth } from '../utils/exportHelpers';
+import { 
+  getCollectionDocs, 
+  getDocument, 
+  setDocument, 
+  deleteDocument, 
+  getRhAppData, 
+  saveRhAppData 
+} from './firestoreService';
+import { 
+  Product, Expense, Income, DailyRecord, Quote, Production, RawMaterial, Client, Supplier, ActionLog 
+} from '../types/database';
 
 let cachedApiKey: string | null = null;
 
@@ -710,18 +719,18 @@ const executeTool = async (name: string, args: any) => {
   try {
     switch (name) {
       case "getInventory": {
-        const items = await db.inventory.toArray();
+        const items = await getCollectionDocs<Product>('inventory');
         return { success: true, count: items.length, data: items };
       }
       
       case "getEmployees": {
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const employees = rawData?.value?.employees || [];
+        const rawData = await getRhAppData();
+        const employees = rawData?.employees || [];
         return { success: true, count: employees.length, data: employees };
       }
 
       case "getSalesHistory": {
-        const allSales = await db.dailyRecords.toArray();
+        const allSales = await getCollectionDocs<DailyRecord>('dailyRecords');
         const { year, month, clientName } = args || {};
 
         let filtered = allSales;
@@ -758,9 +767,9 @@ const executeTool = async (name: string, args: any) => {
         const targetYear = args?.year || new Date().getFullYear();
         const targetMonth = args?.month ? args.month - 1 : -1;
 
-        const allExpenses = await db.expenses.toArray();
-        const allIncomes = await db.income.toArray();
-        const allSales = await db.dailyRecords.toArray();
+        const allExpenses = await getCollectionDocs<Expense>('expenses');
+        const allIncomes = await getCollectionDocs<Income>('income');
+        const allSales = await getCollectionDocs<DailyRecord>('dailyRecords');
 
         const filterByDate = (dateStr: string) => {
           const parsed = getItemYearAndMonth(dateStr);
@@ -797,7 +806,7 @@ const executeTool = async (name: string, args: any) => {
       }
 
       case "getProduction": {
-        const allProd = await db.productions.toArray();
+        const allProd = await getCollectionDocs<Production>('productions');
         const { year, month } = args || {};
 
         let filtered = allProd;
@@ -821,27 +830,26 @@ const executeTool = async (name: string, args: any) => {
       }
 
       case "getRawMaterials": {
-        const materials = await db.rawMaterials.toArray();
+        const materials = await getCollectionDocs<RawMaterial>('rawMaterials');
         return { success: true, count: materials.length, data: materials };
       }
 
       case "getClients": {
-        const clients = await db.clients.toArray();
+        const clients = await getCollectionDocs<Client>('clients');
         return { success: true, count: clients.length, data: clients };
       }
 
       case "getSuppliers": {
-        const suppliers = await db.suppliers.toArray();
+        const suppliers = await getCollectionDocs<Supplier>('suppliers');
         return { success: true, count: suppliers.length, data: suppliers };
       }
 
       case "getAttendance": {
         const { year, month } = args;
-        const dbMonthIndex = month - 1; // months in UI are 1-12, but inside data key we format year-month-day
         
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const employees = rawData?.value?.employees || [];
-        const attendance = rawData?.value?.attendance || {};
+        const rawData = await getRhAppData();
+        const employees = rawData?.employees || [];
+        const attendance = rawData?.attendance || {};
 
         const results: { employeeName: string; date: string; status: string }[] = [];
         
@@ -854,7 +862,7 @@ const executeTool = async (name: string, args: any) => {
             
             if (dateParts.length === 3) {
               const keyYear = Number(dateParts[0]);
-              const keyMonth = Number(dateParts[1]); // Month in key is 1-indexed (e.g. 01 for Jan or 1 for Jan)
+              const keyMonth = Number(dateParts[1]); // Month in key is 1-indexed
               const keyDay = Number(dateParts[2]);
 
               if (keyYear === year && keyMonth === month) {
@@ -863,7 +871,7 @@ const executeTool = async (name: string, args: any) => {
                 results.push({
                   employeeName,
                   date: `${keyDay}/${month}/${year}`,
-                  status: getStatusLabel(statusValue)
+                  status: getStatusLabel(Number(statusValue))
                 });
               }
             }
@@ -880,7 +888,7 @@ const executeTool = async (name: string, args: any) => {
       }
 
       case "getExpenses": {
-        const allExpenses = await db.expenses.toArray();
+        const allExpenses = await getCollectionDocs<Expense>('expenses');
         const { year, month } = args || {};
 
         let filtered = allExpenses;
@@ -894,7 +902,6 @@ const executeTool = async (name: string, args: any) => {
           });
         }
 
-        // Tri par date décroissante pour renvoyer en priorité les dépenses les plus récentes (ex: 2026)
         filtered.sort((a: any, b: any) => {
           const tA = new Date(a.date).getTime() || 0;
           const tB = new Date(b.date).getTime() || 0;
@@ -910,19 +917,17 @@ const executeTool = async (name: string, args: any) => {
       }
 
       case "getActivityLogs": {
-        const allLogs = await db.actionLogs.toArray();
-        const actionFilter = args?.action; // e.g. 'export'
-        const filterType = args?.filterType; // 'all_exports' or 'date'
+        const allLogs = await getCollectionDocs<ActionLog>('actionLogs');
+        const actionFilter = args?.action;
+        const filterType = args?.filterType;
 
         let filteredLogs = allLogs;
 
         if (filterType === 'all_exports' || actionFilter === 'export') {
-          // If asking about PDF/exports in general, fetch all export logs sorted by timestamp desc
           filteredLogs = allLogs
-            .filter(log => log.action === 'export')
-            .sort((a, b) => b.timestamp - a.timestamp);
+            .filter((log: ActionLog) => log.action === 'export')
+            .sort((a: ActionLog, b: ActionLog) => b.timestamp - a.timestamp);
         } else {
-          // Otherwise default to date filtering (today or specific date)
           const today = new Date();
           const targetDateStr = args?.date || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
           const [y, m, d] = targetDateStr.split('-').map(Number);
@@ -930,11 +935,10 @@ const executeTool = async (name: string, args: any) => {
           const endOfDay = startOfDay + 24 * 60 * 60 * 1000;
 
           filteredLogs = allLogs
-            .filter(log => log.timestamp >= startOfDay && log.timestamp < endOfDay)
-            .sort((a, b) => b.timestamp - a.timestamp);
+            .filter((log: ActionLog) => log.timestamp >= startOfDay && log.timestamp < endOfDay)
+            .sort((a: ActionLog, b: ActionLog) => b.timestamp - a.timestamp);
         }
 
-        // Translate action keys to French labels
         const actionLabels: Record<string, string> = {
           create: 'Ajout',
           update: 'Modification',
@@ -948,7 +952,7 @@ const executeTool = async (name: string, args: any) => {
           salaires: 'Salaires', employes: 'Effectifs', dashboard: 'Tableau de bord', settings: 'Paramètres'
         };
 
-        const formatted = filteredLogs.map(log => ({
+        const formatted = filteredLogs.map((log: ActionLog) => ({
           id: log.id,
           action: actionLabels[log.action] || log.action,
           section: sectionLabels[log.tabId] || log.tabId,
@@ -967,15 +971,14 @@ const executeTool = async (name: string, args: any) => {
 
       case "updateProductPrice": {
         const { productId, newSalePrice } = args;
-        const product = await db.inventory.get(Number(productId));
+        const product = await getDocument<Product>('inventory', productId);
         
         if (!product) {
-          return { success: false, message: `Produit avec ID ${productId} introuvable en local.` };
+          return { success: false, message: `Produit avec ID ${productId} introuvable.` };
         }
         
         product.salePrice = newSalePrice;
-        await db.inventory.put(product);
-        try { await syncUp(); } catch {}
+        await setDocument('inventory', product.id, product);
         return { success: true, message: `Le prix du produit "${product.name}" a été mis à jour à ${newSalePrice} FCFA.`, data: product };
       }
 
@@ -983,30 +986,28 @@ const executeTool = async (name: string, args: any) => {
         const { amount, category, description } = args;
         const id = Date.now();
         const date = new Date().toISOString().split('T')[0];
-        const record = {
+        const record: Expense = {
           id,
           date,
           amount,
           category,
           description,
-          type: 'general' as const
+          type: 'general'
         };
-        await db.expenses.put(record);
-        try { await syncUp(); } catch {}
+        await setDocument('expenses', record.id, record);
         return { success: true, message: `Dépense de ${amount} FCFA enregistrée avec succès.`, data: record };
       }
 
       case "addProduct": {
         const id = Date.now();
-        const newProduct = { id, ...args, stock: args.stock ?? 0 };
-        await db.inventory.put(newProduct);
-        try { await syncUp(); } catch {}
+        const newProduct: Product = { id, ...args, stock: args.stock ?? 0 };
+        await setDocument('inventory', newProduct.id, newProduct);
         return { success: true, message: `Produit "${args.name}" ajouté avec succès à l'inventaire.`, data: newProduct };
       }
 
       case "addEmployee": {
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const rhValue = rawData?.value || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
+        const rawData = await getRhAppData();
+        const rhValue = rawData || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
         const newId = rhValue.employees.length > 0 ? Math.max(...rhValue.employees.map((e: any) => e.id)) + 1 : 1;
         const newEmp = {
           id: newId,
@@ -1016,20 +1017,18 @@ const executeTool = async (name: string, args: any) => {
           dateEmbauche: new Date().toISOString().split('T')[0]
         };
         rhValue.employees.push(newEmp);
-        await db.rhAppData.put({ key: 'rh_app_data', value: rhValue });
-        try { await syncUp(); } catch {}
+        await saveRhAppData(rhValue);
         return { success: true, message: `Employé ${args.prenom} ${args.nom} créé avec succès.`, data: newEmp };
       }
 
       case "recordAttendance": {
         const { employeeId, date, status } = args;
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const rhValue = rawData?.value || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
+        const rawData = await getRhAppData();
+        const rhValue = rawData || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
         const key = `${employeeId}_${date}`;
         rhValue.attendance[key] = status;
-        await db.rhAppData.put({ key: 'rh_app_data', value: rhValue });
-        try { await syncUp(); } catch {}
-        return { success: true, message: `Pointage enregistré pour l'employé ID ${employeeId} le ${date} avec le statut ${getStatusLabel(status)}.` };
+        await saveRhAppData(rhValue);
+        return { success: true, message: `Pointage enregistré pour l'employé ID ${employeeId} le ${date} avec le statut ${getStatusLabel(Number(status))}.` };
       }
 
       case "addSale": {
@@ -1038,7 +1037,7 @@ const executeTool = async (name: string, args: any) => {
         let total = 0;
         let totalCost = 0;
         for (const item of items) {
-          const product = await db.inventory.get(Number(item.productId));
+          const product = await getDocument<Product>('inventory', item.productId);
           if (!product) continue;
           const cost = product.purchasePrice || 0;
           const price = product.salePrice || 0;
@@ -1056,200 +1055,185 @@ const executeTool = async (name: string, args: any) => {
           
           // Decrement stock
           product.stock = Math.max(0, product.stock - qty);
-          await db.inventory.put(product);
+          await setDocument('inventory', product.id, product);
         }
-        const record = {
+        const record: DailyRecord = {
           id: Date.now(),
-          type: 'sale' as const,
+          type: 'sale',
           date: new Date().toISOString(),
           items: saleItems,
           total,
           totalCost,
           margin: total - totalCost
         };
-        await db.dailyRecords.put(record);
-        try { await syncUp(); } catch {}
+        await setDocument('dailyRecords', record.id, record);
         return { success: true, message: `Vente enregistrée avec succès. Total: ${total} FCFA.`, data: record };
       }
 
       case "addProduction": {
-        const record = {
+        const record: Production = {
           id: Date.now(),
           date: new Date().toISOString(),
           ...args
         };
-        await db.productions.put(record);
-        try { await syncUp(); } catch {}
+        await setDocument('productions', record.id, record);
         return { success: true, message: `Rapport de production pour "${args.productName}" enregistré.`, data: record };
       }
 
       case "addRawMaterial": {
-        const latest = await db.rawMaterials.where('productName').equalsIgnoreCase(args.productName).reverse().first();
+        const allMaterials = await getCollectionDocs<RawMaterial>('rawMaterials');
+        const sameProd = allMaterials
+          .filter(m => (m.productName || '').toLowerCase() === (args.productName || '').toLowerCase())
+          .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        const latest = sameProd[0];
         const currentStock = latest?.finalStock ?? 0;
         const finalStock = currentStock + (args.arrivedQty ?? 0) - (args.outQty ?? 0);
-        const record = {
+        const record: RawMaterial = {
           id: Date.now(),
           date: new Date().toISOString(),
           ...args,
           finalStock
         };
-        await db.rawMaterials.put(record);
-        try { await syncUp(); } catch {}
+        await setDocument('rawMaterials', record.id, record);
         return { success: true, message: `Mouvement de matière première "${args.productName}" enregistré. Stock net: ${finalStock}.`, data: record };
       }
 
       case "addClient": {
         const id = 'client_' + Date.now();
-        const record = { id, ...args };
-        await db.clients.put(record);
-        try { await syncUp(); } catch {}
+        const record: Client = { id, ...args };
+        await setDocument('clients', record.id, record);
         return { success: true, message: `Client "${args.name}" enregistré avec succès.`, data: record };
       }
 
       case "addSupplier": {
         const id = 'supplier_' + Date.now();
-        const record = { id, ...args };
-        await db.suppliers.put(record);
-        try { await syncUp(); } catch {}
+        const record: Supplier = { id, ...args };
+        await setDocument('suppliers', record.id, record);
         return { success: true, message: `Fournisseur "${args.name}" enregistré avec succès.`, data: record };
       }
 
       case "addIncome": {
-        const record = {
+        const record: Income = {
           id: Date.now(),
           date: new Date().toISOString().split('T')[0],
           ...args
         };
-        await db.income.put(record);
-        try { await syncUp(); } catch {}
+        await setDocument('income', record.id, record);
         return { success: true, message: `Rentrée d'argent de ${args.amount} FCFA enregistrée avec succès.`, data: record };
       }
 
       case "updateProduct": {
         const { productId, updates } = args;
-        const product = await db.inventory.get(Number(productId));
+        const product = await getDocument<Product>('inventory', productId);
         if (!product) return { success: false, message: `Produit ID ${productId} introuvable.` };
         const updated = { ...product, ...updates };
-        await db.inventory.put(updated);
-        try { await syncUp(); } catch {}
+        await setDocument('inventory', updated.id, updated);
         return { success: true, message: `Produit "${updated.name}" mis à jour avec succès.`, data: updated };
       }
 
       case "deleteProduct": {
         const { productId } = args;
-        const exists = await db.inventory.get(Number(productId));
+        const exists = await getDocument<Product>('inventory', productId);
         if (!exists) return { success: false, message: `Produit ID ${productId} introuvable.` };
-        await db.inventory.delete(Number(productId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('inventory', productId);
         return { success: true, message: `Produit "${exists.name}" supprimé définitivement.` };
       }
 
       case "updateEmployee": {
         const { employeeId, updates } = args;
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const rhValue = rawData?.value || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
+        const rawData = await getRhAppData();
+        const rhValue = rawData || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
         const empIndex = rhValue.employees.findIndex((e: any) => e.id === Number(employeeId));
         if (empIndex === -1) return { success: false, message: `Employé ID ${employeeId} introuvable.` };
         const updated = { ...rhValue.employees[empIndex], ...updates };
         rhValue.employees[empIndex] = updated;
-        await db.rhAppData.put({ key: 'rh_app_data', value: rhValue });
-        try { await syncUp(); } catch {}
+        await saveRhAppData(rhValue);
         return { success: true, message: `Employé ${updated.prenom} ${updated.nom} mis à jour avec succès.`, data: updated };
       }
 
       case "deleteEmployee": {
         const { employeeId } = args;
-        const rawData = await db.rhAppData.get('rh_app_data');
-        const rhValue = rawData?.value || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
+        const rawData = await getRhAppData();
+        const rhValue = rawData || { employees: [], attendance: {}, payrollExtras: {}, visibleSundays: [] };
         const emp = rhValue.employees.find((e: any) => e.id === Number(employeeId));
         if (!emp) return { success: false, message: `Employé ID ${employeeId} introuvable.` };
         rhValue.employees = rhValue.employees.filter((e: any) => e.id !== Number(employeeId));
-        await db.rhAppData.put({ key: 'rh_app_data', value: rhValue });
-        try { await syncUp(); } catch {}
+        await saveRhAppData(rhValue);
         return { success: true, message: `Employé ${emp.prenom} ${emp.nom} supprimé définitivement.` };
       }
 
       case "updateClient": {
         const { clientId, updates } = args;
-        const client = await db.clients.get(String(clientId));
+        const client = await getDocument<Client>('clients', clientId);
         if (!client) return { success: false, message: `Client ID ${clientId} introuvable.` };
         const updated = { ...client, ...updates };
-        await db.clients.put(updated);
-        try { await syncUp(); } catch {}
+        await setDocument('clients', updated.id, updated);
         return { success: true, message: `Client "${updated.name}" mis à jour.`, data: updated };
       }
 
       case "deleteClient": {
         const { clientId } = args;
-        const client = await db.clients.get(String(clientId));
+        const client = await getDocument<Client>('clients', clientId);
         if (!client) return { success: false, message: `Client ID ${clientId} introuvable.` };
-        await db.clients.delete(String(clientId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('clients', clientId);
         return { success: true, message: `Client "${client.name}" supprimé définitivement.` };
       }
 
       case "updateSupplier": {
         const { supplierId, updates } = args;
-        const supplier = await db.suppliers.get(String(supplierId));
+        const supplier = await getDocument<Supplier>('suppliers', supplierId);
         if (!supplier) return { success: false, message: `Fournisseur ID ${supplierId} introuvable.` };
         const updated = { ...supplier, ...updates };
-        await db.suppliers.put(updated);
-        try { await syncUp(); } catch {}
+        await setDocument('suppliers', updated.id, updated);
         return { success: true, message: `Fournisseur "${updated.name}" mis à jour.`, data: updated };
       }
 
       case "deleteSupplier": {
         const { supplierId } = args;
-        const supplier = await db.suppliers.get(String(supplierId));
+        const supplier = await getDocument<Supplier>('suppliers', supplierId);
         if (!supplier) return { success: false, message: `Fournisseur ID ${supplierId} introuvable.` };
-        await db.suppliers.delete(String(supplierId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('suppliers', supplierId);
         return { success: true, message: `Fournisseur "${supplier.name}" supprimé définitivement.` };
       }
 
       case "updateExpense": {
         const { expenseId, updates } = args;
-        const expense = await db.expenses.get(Number(expenseId));
+        const expense = await getDocument<Expense>('expenses', expenseId);
         if (!expense) return { success: false, message: `Dépense ID ${expenseId} introuvable.` };
         const updated = { ...expense, ...updates };
-        await db.expenses.put(updated);
-        try { await syncUp(); } catch {}
+        await setDocument('expenses', updated.id, updated);
         return { success: true, message: `Dépense mise à jour.`, data: updated };
       }
 
       case "deleteExpense": {
         const { expenseId } = args;
-        const expense = await db.expenses.get(Number(expenseId));
+        const expense = await getDocument<Expense>('expenses', expenseId);
         if (!expense) return { success: false, message: `Dépense ID ${expenseId} introuvable.` };
-        await db.expenses.delete(Number(expenseId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('expenses', expenseId);
         return { success: true, message: `Dépense supprimée.` };
       }
 
       case "deleteSale": {
         const { saleId } = args;
-        const sale = await db.dailyRecords.get(Number(saleId));
+        const sale = await getDocument<DailyRecord>('dailyRecords', saleId);
         if (!sale) return { success: false, message: `Vente ID ${saleId} introuvable.` };
-        await db.dailyRecords.delete(Number(saleId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('dailyRecords', saleId);
         return { success: true, message: `Vente annulée et supprimée de l'historique.` };
       }
 
       case "deleteProduction": {
         const { productionId } = args;
-        const prod = await db.productions.get(Number(productionId));
+        const prod = await getDocument<Production>('productions', productionId);
         if (!prod) return { success: false, message: `Rapport de production ID ${productionId} introuvable.` };
-        await db.productions.delete(Number(productionId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('productions', productionId);
         return { success: true, message: `Rapport de production de "${prod.productName}" supprimé.` };
       }
 
       case "deleteRawMaterial": {
         const { rawMaterialId } = args;
-        const raw = await db.rawMaterials.get(Number(rawMaterialId));
+        const raw = await getDocument<RawMaterial>('rawMaterials', rawMaterialId);
         if (!raw) return { success: false, message: `Ligne de matière première ID ${rawMaterialId} introuvable.` };
-        await db.rawMaterials.delete(Number(rawMaterialId));
-        try { await syncUp(); } catch {}
+        await deleteDocument('rawMaterials', rawMaterialId);
         return { success: true, message: `Mouvement de matière première "${raw.productName}" supprimé.` };
       }
 

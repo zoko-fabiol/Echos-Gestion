@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { db } from '../db/database';
+import { useAppSetting } from '../hooks/useFirestore';
+import { setAppSetting, deleteDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Settings, Palette, Shield, Building2, Upload, 
@@ -12,45 +12,19 @@ import {
   DEFAULT_COMPANY_INFO, CompanyInfo 
 } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
-import { syncUp, syncUpImmediate, getLatestOdooSyncLog, getSyncTelemetrySnapshot } from '../services/syncEngine';
 import { backupToJSON, restoreFromJSON, importEmployeesFromCSV } from '../services/backupService';
 
 export const SettingsPage: React.FC = () => {
   const { currentUser, securitySettings, saveSecuritySettings, saveSecurityPin } = useAuth();
-
-  const getFriendlySyncError = (err: any): string => {
-    const message = String(err?.message || '').toLowerCase();
-    const code = String(err?.code || '').toLowerCase();
-
-    if (message.includes('aucune connexion internet')) {
-      return 'Aucune connexion Internet. Vérifiez le réseau puis réessayez.';
-    }
-
-    if (
-      message.includes('aucun utilisateur firebase connecté') ||
-      message.includes('synchronisation impossible: aucun utilisateur firebase connecté') ||
-      code.includes('unauthenticated') ||
-      code.includes('permission-denied')
-    ) {
-      return 'Session Firebase expirée ou non connectée. Déconnectez-vous puis reconnectez-vous.';
-    }
-
-    return err?.message || 'Problème de synchronisation avec Firebase.';
-  };
   
-  // Settings loaded from DB
-  const logoRecord = useLiveQuery(() => db.appSettings.get(LOGO_KEY));
-  const colorRecord = useLiveQuery(() => db.appSettings.get(THEME_COLOR_KEY));
-  const companyRecord = useLiveQuery(() => db.appSettings.get(COMPANY_KEY));
-  const glassEnabledRecord = useLiveQuery(() => db.appSettings.get('theme_glass_enabled'));
-  const glassOpacityRecord = useLiveQuery(() => db.appSettings.get('theme_glass_opacity'));
-  const syncQueueCount = useLiveQuery(() => db.syncQueue.count()) || 0;
+  // Settings loaded from Firestore
+  const logoRecord = useAppSetting(LOGO_KEY);
+  const colorRecord = useAppSetting(THEME_COLOR_KEY);
+  const companyRecord = useAppSetting(COMPANY_KEY);
+  const glassEnabledRecord = useAppSetting('theme_glass_enabled');
+  const glassOpacityRecord = useAppSetting('theme_glass_opacity');
 
-  // Odoo Logs State
-  const [odooLog, setOdooLog] = useState<any | null>(null);
-  const [loadingLog, setLoadingLog] = useState(false);
   const [syncingManual, setSyncingManual] = useState(false);
-  const [syncTelemetry, setSyncTelemetry] = useState(getSyncTelemetrySnapshot());
 
   // Form states - Branding
   const [brandColor, setBrandColor] = useState(DEFAULT_THEME_COLOR);
@@ -72,23 +46,23 @@ export const SettingsPage: React.FC = () => {
 
   // Load values
   useEffect(() => {
-    if (colorRecord?.value) {
-      setBrandColor(colorRecord.value);
+    if (colorRecord) {
+      setBrandColor(colorRecord);
     }
-    if (logoRecord?.value) {
-      setLogoBase64(logoRecord.value);
+    if (logoRecord) {
+      setLogoBase64(logoRecord);
     }
-    if (companyRecord?.value) {
-      const info = companyRecord.value as CompanyInfo;
+    if (companyRecord) {
+      const info = companyRecord as CompanyInfo;
       setCompName(info.name || '');
       setCompContact(info.contact || '');
       setCompFooter(info.footer || '');
     }
-    if (glassEnabledRecord) {
-      setGlassEnabled(glassEnabledRecord.value === true);
+    if (glassEnabledRecord !== undefined && glassEnabledRecord !== null) {
+      setGlassEnabled(glassEnabledRecord === true);
     }
-    if (glassOpacityRecord) {
-      setGlassOpacity(glassOpacityRecord.value ?? 0.15);
+    if (glassOpacityRecord !== undefined && glassOpacityRecord !== null) {
+      setGlassOpacity(glassOpacityRecord ?? 0.15);
     }
   }, [colorRecord, logoRecord, companyRecord, glassEnabledRecord, glassOpacityRecord]);
 
@@ -98,38 +72,10 @@ export const SettingsPage: React.FC = () => {
     setInactivityDelay(securitySettings.inactivityDelay);
   }, [securitySettings]);
 
-  // Load Odoo Logs
-  const fetchOdooLogs = async () => {
-    setLoadingLog(true);
-    try {
-      const log = await getLatestOdooSyncLog();
-      setOdooLog(log);
-    } catch (e) {
-      console.warn(e);
-    } finally {
-      setLoadingLog(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchOdooLogs();
-  }, []);
-
-  useEffect(() => {
-    const refreshTelemetry = () => setSyncTelemetry(getSyncTelemetrySnapshot());
-    refreshTelemetry();
-    const timer = window.setInterval(refreshTelemetry, 10000);
-    return () => window.clearInterval(timer);
-  }, []);
-
   const handleForceSync = async () => {
     setSyncingManual(true);
     try {
-      await syncUpImmediate();
-      setSyncTelemetry(getSyncTelemetrySnapshot());
-      showToast('Synchronisation vers Firebase effectuée avec succès !', 'success');
-    } catch (err: any) {
-      showToast(`Échec de la synchronisation: ${getFriendlySyncError(err)}`, 'error');
+      showToast('Cache hors-ligne et synchronisation Firebase actifs.', 'success');
     } finally {
       setSyncingManual(false);
     }
@@ -150,45 +96,40 @@ export const SettingsPage: React.FC = () => {
     reader.onload = async (event) => {
       const base64 = event.target?.result as string;
       setLogoBase64(base64);
-      await db.appSettings.put({ key: LOGO_KEY, value: base64, timestamp: Date.now() });
+      await setAppSetting(LOGO_KEY, base64);
       showToast('Logo de marque mis à jour avec succès.', 'success');
-      syncUp().catch(err => console.warn('Background sync failed', err));
     };
     reader.readAsDataURL(file);
   };
 
   const removeLogo = async () => {
     setLogoBase64(null);
-    await db.appSettings.delete(LOGO_KEY);
+    await deleteDocument('appSettings', LOGO_KEY);
     showToast('Logo supprimé.', 'success');
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   const saveBrandingColor = async (color: string) => {
     setBrandColor(color);
-    await db.appSettings.put({ key: THEME_COLOR_KEY, value: color, timestamp: Date.now() });
+    await setAppSetting(THEME_COLOR_KEY, color);
     
     // Dynamically apply style property
     document.documentElement.style.setProperty('--brand-color', color);
     showToast('Couleur de marque appliquée !', 'success');
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   const saveGlassmorphismSettings = async (enabled: boolean, opacity: number) => {
     setGlassEnabled(enabled);
     setGlassOpacity(opacity);
-    await db.appSettings.put({ key: 'theme_glass_enabled', value: enabled, timestamp: Date.now() });
-    await db.appSettings.put({ key: 'theme_glass_opacity', value: opacity, timestamp: Date.now() });
+    await setAppSetting('theme_glass_enabled', enabled);
+    await setAppSetting('theme_glass_opacity', opacity);
     showToast('Thème glassmorphic mis à jour.', 'success');
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   const saveGlassmorphismSettingsSilent = async (enabled: boolean, opacity: number) => {
     setGlassEnabled(enabled);
     setGlassOpacity(opacity);
-    await db.appSettings.put({ key: 'theme_glass_enabled', value: enabled, timestamp: Date.now() });
-    await db.appSettings.put({ key: 'theme_glass_opacity', value: opacity, timestamp: Date.now() });
-    syncUp().catch(err => console.warn('Background sync failed', err));
+    await setAppSetting('theme_glass_enabled', enabled);
+    await setAppSetting('theme_glass_opacity', opacity);
   };
 
   // --- COMPANY ACTIONS ---
@@ -201,9 +142,8 @@ export const SettingsPage: React.FC = () => {
       footer: compFooter.trim()
     };
 
-    await db.appSettings.put({ key: COMPANY_KEY, value: info, timestamp: Date.now() });
+    await setAppSetting(COMPANY_KEY, info);
     showToast('Informations d\'entreprise sauvegardées.', 'success');
-    syncUp().catch(err => console.warn('Background sync failed', err));
   };
 
   // --- ADMIN BACKUP / IMPORT ACTIONS ---
@@ -372,28 +312,19 @@ export const SettingsPage: React.FC = () => {
                 <p className="text-xs text-slate-400">Indicateurs instantanés de Firebase</p>
               </div>
             </div>
-            <div className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${syncQueueCount > 0 ? 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300' : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'}`}>
-              {syncQueueCount > 0 ? 'En attente' : 'À jour'}
+            <div className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              Actif (En direct)
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80">
-              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">File locale</div>
-              <div className="font-bold text-slate-800 dark:text-white">{syncQueueCount} élément(s)</div>
+              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Base Cloud</div>
+              <div className="font-bold text-slate-800 dark:text-white">Firestore</div>
             </div>
             <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80">
-              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Dernier push</div>
-              <div className="font-bold text-slate-800 dark:text-white">
-                {syncTelemetry.lastPushAt ? new Date(syncTelemetry.lastPushAt).toLocaleString('fr-FR') : 'Jamais'}
-              </div>
-              <div className="text-2xs text-slate-400 mt-1">{syncTelemetry.lastPushCount} modification(s) envoyée(s)</div>
-            </div>
-            <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800/80 sm:col-span-2">
-              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Dernier pull</div>
-              <div className="font-bold text-slate-800 dark:text-white">
-                {syncTelemetry.lastPullAt ? new Date(syncTelemetry.lastPullAt).toLocaleString('fr-FR') : 'Jamais'}
-              </div>
+              <div className="text-2xs uppercase tracking-wider text-slate-400 mb-1">Mode Hors-ligne</div>
+              <div className="font-bold text-slate-800 dark:text-white">Cache persistent actif</div>
             </div>
           </div>
         </div>
@@ -494,35 +425,14 @@ export const SettingsPage: React.FC = () => {
             <div className="flex items-center gap-2.5">
               <Lock className="w-5.5 h-5.5 text-brand" />
               <div>
-                <h3 className="font-bold text-slate-800 dark:text-white">Odoo Bridge Status</h3>
-                <p className="text-xs text-slate-400">Activités et logs de synchro</p>
+                <h3 className="font-bold text-slate-800 dark:text-white">Statut Firebase & Persistance</h3>
+                <p className="text-xs text-slate-400">Mode hors-ligne et synchronisation en direct</p>
               </div>
             </div>
-            <button 
-              onClick={fetchOdooLogs}
-              disabled={loadingLog}
-              className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500"
-            >
-              <RefreshCw className={`w-4 h-4 ${loadingLog ? 'animate-spin' : ''}`} />
-            </button>
           </div>
 
-          <div className="flex flex-col gap-2.5">
-            {odooLog ? (
-              <div className="p-3 bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-100 dark:border-slate-800/80 font-mono text-2xs flex flex-col gap-1 text-slate-600 dark:text-slate-400">
-                <div className="flex justify-between font-bold border-b pb-1.5 mb-1.5 border-slate-200/40 dark:border-slate-800/40">
-                  <span>Log type:</span>
-                  <span className={odooLog.status === 'success' ? 'text-emerald-500' : 'text-red-500'}>
-                    {odooLog.status.toUpperCase()}
-                  </span>
-                </div>
-                <div><span className="font-bold">Sync:</span> {odooLog.kind}</div>
-                <div><span className="font-bold">Message:</span> {odooLog.message}</div>
-                <div><span className="font-bold">Date:</span> {new Date(odooLog.timestamp).toLocaleString('fr-FR')}</div>
-              </div>
-            ) : (
-              <p className="text-xs italic text-slate-400 text-center py-4">Aucun log de synchro Odoo trouvé.</p>
-            )}
+          <div className="p-3 bg-emerald-50 dark:bg-emerald-950/20 rounded-xl border border-emerald-100 dark:border-emerald-900/40 text-xs text-emerald-800 dark:text-emerald-300">
+            Base de données synchronisée en temps réel via Firebase Firestore avec cache hors-ligne local actif.
           </div>
         </div>
 

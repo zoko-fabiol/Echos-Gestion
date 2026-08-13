@@ -1,7 +1,7 @@
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
 import { CompanyInfo } from '../config/constants';
-import { DailyRecord, Quote } from '../db/database';
+import { DailyRecord, Quote } from '../types/database';
 
 const sanitizeNumber = (n: number) => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, " ");
 

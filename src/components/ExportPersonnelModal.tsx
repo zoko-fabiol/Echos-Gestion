@@ -4,7 +4,7 @@
 // ============================================================
 
 import React, { useState } from 'react';
-import { Plus, Download, X } from 'lucide-react';
+import { Plus, Download, FileText, X } from 'lucide-react';
 import { Modal } from './ui/Modal';
 
 // ----------------------------------------------------------------
@@ -31,6 +31,7 @@ interface ExportPersonnelModalProps {
   isOpen: boolean;
   onClose: () => void;
   onExport: (selectedCols: PersonnelColumn[], customCols: string[]) => void;
+  onExportDocx?: (selectedCols: PersonnelColumn[], customCols: string[]) => void;
 }
 
 // ----------------------------------------------------------------
@@ -40,6 +41,7 @@ export const ExportPersonnelModal: React.FC<ExportPersonnelModalProps> = ({
   isOpen,
   onClose,
   onExport,
+  onExportDocx,
 }) => {
   const [selectedCols, setSelectedCols] = useState<PersonnelColumn[]>([
     'nomComplet', 'type', 'statut', 'site', 'contact', 'salaire',
@@ -69,6 +71,14 @@ export const ExportPersonnelModal: React.FC<ExportPersonnelModalProps> = ({
   const handleExport = () => {
     if (selectedCols.length === 0) return;
     onExport(selectedCols, customCols);
+    onClose();
+  };
+
+  const handleExportDocx = () => {
+    if (selectedCols.length === 0) return;
+    if (onExportDocx) {
+      onExportDocx(selectedCols, customCols);
+    }
     onClose();
   };
 
@@ -162,10 +172,20 @@ export const ExportPersonnelModal: React.FC<ExportPersonnelModalProps> = ({
           >
             Annuler
           </button>
+          {onExportDocx && (
+            <button
+              onClick={handleExportDocx}
+              disabled={selectedCols.length === 0}
+              className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
+            >
+              <FileText className="w-4 h-4" />
+              Exporter Word (DOCX)
+            </button>
+          )}
           <button
             onClick={handleExport}
             disabled={selectedCols.length === 0}
-            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            className="flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed shadow-sm"
             style={{ backgroundColor: '#0F5132' }}
           >
             <Download className="w-4 h-4" />
