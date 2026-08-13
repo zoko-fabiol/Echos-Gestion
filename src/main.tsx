@@ -2,6 +2,32 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import './index.css';
+import { registerSW } from 'virtual:pwa-register';
+
+// Enregistrement du Service Worker PWA
+// registerType: 'autoUpdate' + skipWaiting dans workbox = mise à jour silencieuse
+// Le SW se met à jour en arrière-plan et prend effet immédiatement
+registerSW({
+  onNeedRefresh() {
+    // Mise à jour disponible → s'applique automatiquement (skipWaiting: true)
+    console.info('[PWA] Nouvelle version disponible — mise à jour silencieuse en cours...');
+  },
+  onOfflineReady() {
+    console.info('[PWA] Application prête pour le mode hors-ligne ✅');
+  },
+  onRegistered(r) {
+    console.info('[PWA] Service Worker enregistré:', r);
+    // Vérifier les mises à jour toutes les 60 secondes
+    if (r) {
+      setInterval(() => {
+        r.update();
+      }, 60 * 1000);
+    }
+  },
+  onRegisterError(error) {
+    console.error('[PWA] Erreur enregistrement SW:', error);
+  },
+});
 import jsPDF from 'jspdf';
 import XLSXStyle from 'xlsx-js-style';
 import { isNativeApp, downloadFileNative } from './utils/capacitorUtils';

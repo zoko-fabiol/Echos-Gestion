@@ -30,6 +30,8 @@ import { ProductionPage } from './pages/Production';
 import { Comptes } from './pages/Comptes';
 import { SettingsPage } from './pages/Settings';
 import { AICopilotChat } from './components/AICopilotChat';
+import PWAInstallPrompt from './components/PWAInstallPrompt';
+
 
 import { App as CapApp } from '@capacitor/app';
 
@@ -473,6 +475,7 @@ const AppContent: React.FC = () => {
       <PinVerifyModal />
       <PinSetupModal />
       <ToastContainer />
+      <PWAInstallPrompt />
     </Layout>
   );
 };
