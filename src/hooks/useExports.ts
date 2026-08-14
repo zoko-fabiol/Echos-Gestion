@@ -114,14 +114,14 @@ export function useExports() {
       return exportClientsPDF(clients as any);
     },
 
-    exportProductionPDF: (filter = 'all') => {
+    exportProductionPDF: (filter = 'all', targetYear?: number) => {
       logAction('export', 'production', `Export PDF du rapport de production (Filtre: ${filter})`);
-      return exportProductionPDF(productions, filter);
+      return exportProductionPDF(productions, filter, targetYear);
     },
 
-    exportRawMaterialPDF: (filter = 'all') => {
+    exportRawMaterialPDF: (filter = 'all', targetYear?: number) => {
       logAction('export', 'rawMaterials', `Export PDF des matières premières (Filtre: ${filter})`);
-      return exportRawMaterialPDF(rawMaterials, filter);
+      return exportRawMaterialPDF(rawMaterials, filter, targetYear);
     },
 
     exportDailyReportPDF: (data: any) => {
@@ -152,14 +152,14 @@ export function useExports() {
       return exportExpensesXLSX(expenses, filter);
     },
 
-    exportProductionXLSX: (filter = 'all') => {
+    exportProductionXLSX: (filter = 'all', targetYear?: number) => {
       logAction('export', 'production', `Export Excel du rapport de production (Filtre: ${filter})`);
-      return exportProductionXLSX(productions, filter);
+      return exportProductionXLSX(productions, filter, targetYear);
     },
 
-    exportRawMaterialXLSX: (filter = 'all') => {
+    exportRawMaterialXLSX: (filter = 'all', targetYear?: number) => {
       logAction('export', 'rawMaterials', `Export Excel des matières premières (Filtre: ${filter})`);
-      return exportRawMaterialXLSX(rawMaterials, filter);
+      return exportRawMaterialXLSX(rawMaterials, filter, targetYear);
     },
 
     exportIncomeXLSX: (filter = 'all') => {

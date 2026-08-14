@@ -88,43 +88,41 @@ export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* Search and Filters panel */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
-        <div className="relative flex-1 max-w-xs min-w-[200px]">
-          <Search className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+        <div className="relative w-full md:max-w-xs">
+          <Search className="w-4 h-4 sm:w-5 sm:h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder="Rechercher dans le catalogue..."
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
-            className="form-input pl-10 py-2 text-sm bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
+            className="form-input w-full pl-9 sm:pl-10 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-slate-400" />
-            
-            <select
-              value={selectedCategory}
-              onChange={e => setSelectedCategory(e.target.value)}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              <option value="">Toutes les catégories</option>
-              {dbCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
-            </select>
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+          <Filter className="w-4 h-4 text-slate-400 flex-shrink-0 hidden sm:block" />
+          
+          <select
+            value={selectedCategory}
+            onChange={e => setSelectedCategory(e.target.value)}
+            className="flex-1 sm:flex-initial px-2.5 sm:px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none max-w-full"
+          >
+            <option value="">Toutes les catégories</option>
+            {dbCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+          </select>
 
-            <select
-              value={typeFilter}
-              onChange={e => setTypeFilter(e.target.value as any)}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              <option value="all">Tous les produits</option>
-              <option value="in_stock">En stock uniquement</option>
-              <option value="finished">Produits finis</option>
-              <option value="raw">Matières premières</option>
-            </select>
-          </div>
+          <select
+            value={typeFilter}
+            onChange={e => setTypeFilter(e.target.value as any)}
+            className="flex-1 sm:flex-initial px-2.5 sm:px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none max-w-full"
+          >
+            <option value="all">Tous les produits</option>
+            <option value="in_stock">En stock uniquement</option>
+            <option value="finished">Produits finis</option>
+            <option value="raw">Matières premières</option>
+          </select>
         </div>
 
       </div>

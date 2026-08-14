@@ -12,6 +12,7 @@ import { doc, getDoc, setDoc, collection, addDoc, getDocs } from 'firebase/fires
 import { auth, firestore, getMicrosoftProvider, ALLOWED_EMAIL_DOMAINS, MICROSOFT_TENANT_ID } from '../config/firebase';
 import { UserAccount } from '../types/database';
 import { getDocument, setDocument, getCollectionDocs } from '../services/firestoreService';
+import { logAction } from '../services/logService';
 
 // --- SHA-256 SECURE OFFLINE HELPER ---
 
@@ -496,6 +497,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setCurrentUser(userProfile);
             setEmailVerificationRequired(true);
             await triggerPinVerification(email, user.uid);
+            await logAction('login', 'auth', `Connexion initiée pour ${email} (Vérification PIN envoyée)`, user.uid);
             setLoginLoading(false);
             return;
           }
@@ -512,6 +514,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setShowAccountSelector(false);
           updateSavedProfiles(userProfile);
           localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
+          await logAction('login', 'auth', `Connexion en ligne réussie (${email}) - Rôle: ${userProfile.role}`, userProfile.uid);
         } catch (authErr: any) {
           // If network error (offline WebView state or server unreachable), fallback to offline mode
           const isNetworkError = 
@@ -525,6 +528,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             console.warn('[Auth] Online login failed due to network request error, falling back to offline mode...', authErr);
             useOfflineFallback = true;
           } else {
+            await logAction('auth_fail', 'auth', `Échec de connexion en ligne pour ${email} : ${authErr.message || authErr.code}`);
             throw authErr;
           }
         }
@@ -552,21 +556,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             };
             await setDocument('userAccounts', profile.uid, profile);
           } else {
+            await logAction('auth_fail', 'auth', `Échec de connexion hors-ligne pour ${email} : Compte non trouvé localement`);
             throw new Error('Compte non trouvé localement. Veuillez vous connecter en ligne au moins une fois.');
           }
         }
 
         if (profile.status !== 'active') {
+          await logAction('auth_fail', 'auth', `Échec de connexion pour ${email} : Compte inactif`);
           throw new Error('Ce compte est inactif.');
         }
 
         if (!profile.hashedToken) {
+          await logAction('auth_fail', 'auth', `Échec de connexion hors-ligne pour ${email} : Compte non validé localement`);
           throw new Error('Ce compte n\'a pas encore été validé sur cet appareil. Connectez-vous en ligne.');
         }
 
         // Password hash check
         const computedToken = await hashString(email + password);
         if (profile.hashedToken !== computedToken) {
+          await logAction('auth_fail', 'auth', `Échec de connexion pour ${email} : Mot de passe incorrect`);
           throw new Error('Mot de passe incorrect.');
         }
 
@@ -576,6 +584,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setShowAccountSelector(false);
         updateSavedProfiles(profile);
         localStorage.setItem('stock_expert_user_session', JSON.stringify(profile));
+        await logAction('login', 'auth', `Connexion hors-ligne réussie (${email}) - Rôle: ${profile.role}`, profile.uid);
       }
 
       touchActivity();
@@ -782,6 +791,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
+    if (currentUser) {
+      await logAction('logout', 'auth', `Déconnexion de l'utilisateur ${currentUser.email}`, currentUser.uid);
+    }
     setIsLoggedIn(false);
     setCurrentUser(null);
     setEmailVerificationRequired(false);

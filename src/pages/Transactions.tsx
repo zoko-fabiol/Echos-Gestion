@@ -14,6 +14,7 @@ import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
+import { logAction } from '../services/logService';
 import { exportDailyReportPDF } from '../utils/exportPDF';
 import { getItemYearAndMonth } from '../utils/exportHelpers';
 
@@ -244,6 +245,12 @@ export const Transactions: React.FC = () => {
 
       await setDocument('expenses', payload.id, payload);
 
+      if (expenseMode === 'edit') {
+        await logAction('update', 'expenses', `Dépense modifiée : ${payload.amount.toLocaleString()} F (${payload.category}) - ${payload.description}`, payload.id);
+      } else {
+        await logAction('create', 'expenses', `Nouvelle dépense créée : ${payload.amount.toLocaleString()} F (${payload.category}) - ${payload.description}`, payload.id);
+      }
+
       if (expenseMode === 'create' && isBatchMode) {
         showToast('Dépense enregistrée (Saisie à la chaîne).', 'success');
         setExpAmount(0);
@@ -274,7 +281,9 @@ export const Transactions: React.FC = () => {
       return;
     }
     if (confirm('Voulez-vous supprimer cette dépense ?')) {
+      const exp = expenses.find(e => e.id === id);
       await deleteDocument('expenses', id);
+      await logAction('delete', 'expenses', `Dépense de ${exp?.amount?.toLocaleString() || ''} F (${exp?.category || ''}) supprimée`, id);
       showToast('Dépense supprimée.', 'success');
     }
   };
@@ -329,6 +338,12 @@ export const Transactions: React.FC = () => {
 
     await setDocument('income', payload.id, payload);
 
+    if (incomeMode === 'edit') {
+      await logAction('update', 'income', `Revenu additionnel modifié : ${payload.amount.toLocaleString()} F (${payload.source || payload.receivedBy}) - ${payload.description || ''}`, payload.id);
+    } else {
+      await logAction('create', 'income', `Nouveau revenu additionnel enregistré : ${payload.amount.toLocaleString()} F (${payload.source || payload.receivedBy}) - ${payload.description || ''}`, payload.id);
+    }
+
     if (incomeMode === 'create' && isBatchMode) {
       showToast('Rentrée d\'argent enregistrée (Saisie à la chaîne).', 'success');
       setIncAmount(0);
@@ -352,7 +367,9 @@ export const Transactions: React.FC = () => {
       return;
     }
     if (confirm('Voulez-vous supprimer cette rentrée d\'argent ?')) {
+      const inc = incomes.find(i => i.id === id);
       await deleteDocument('income', id);
+      await logAction('delete', 'income', `Revenu additionnel de ${inc?.amount?.toLocaleString() || ''} F supprimé`, id);
       showToast('Rentrée d\'argent supprimée.', 'success');
     }
   };

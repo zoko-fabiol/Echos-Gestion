@@ -3,6 +3,7 @@ import { useRhAppData } from '../hooks/useFirestore';
 import { RhEmployee, RhAppDataPayload } from '../types/database';
 import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
+import { logAction } from '../services/logService';
 import { 
   Coins, Filter, Search, 
   MapPin, Calendar, Edit2, Save, User, DollarSign 
@@ -161,6 +162,12 @@ export const Salaires: React.FC = () => {
     };
 
     await saveRhAppData(value);
+    await logAction(
+      'update', 
+      'salaires', 
+      `Primes/Retenues modifiées pour '${selectedEmp.nom} ${selectedEmp.prenom}' (${MONTHS[selectedMonth]} ${selectedYear}) : Prime = ${Number(formPrime)} F, Dette/Acompte = ${Number(formDette)} F, Retenue = ${Number(formRetenue)} F`, 
+      selectedEmp.id
+    );
     setShowModal(false);
     showToast(`Primes & Acomptes mis à jour pour ${selectedEmp.nom}.`, 'success');
   };
@@ -220,7 +227,6 @@ export const Salaires: React.FC = () => {
 
         <ExportButton
           onPDF={() => exportPayrollPDF(filteredPayroll)}
-          className="btn-secondary py-1 px-2.5 text-sm"
         />
       </div>
 

@@ -1,11 +1,23 @@
 import { setDocument } from './firestoreService';
 import { auth } from '../config/firebase';
 
+export type LogActionType = 
+  | 'create' 
+  | 'update' 
+  | 'delete' 
+  | 'login' 
+  | 'logout'
+  | 'export' 
+  | 'auth_fail' 
+  | 'ai_command'
+  | 'settings'
+  | 'security';
+
 /**
  * Enregistre une action utilisateur dans la table des logs et la synchronise.
  */
 export async function logAction(
-  action: 'create' | 'update' | 'delete' | 'login' | 'export' | 'auth_fail' | 'ai_command',
+  action: LogActionType,
   tabId: string,
   details: string,
   targetId?: string | number

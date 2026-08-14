@@ -16,6 +16,7 @@ import { ExportButton } from '../components/ExportButton';
 import { ExportPersonnelModal } from '../components/ExportPersonnelModal';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
+import { logAction } from '../services/logService';
 
 
 // --- EMPLOYEES COMPONENT ---
@@ -143,6 +144,12 @@ export const Employees: React.FC = () => {
 
     await saveRhAppData(value);
     
+    if (modalMode === 'edit') {
+      await logAction('update', 'rh', `Profil de l'employé '${payload.nom} ${payload.prenom}' mis à jour (Site: ${payload.site}, Salaire: ${payload.salaireBase} F)`, payload.id);
+    } else {
+      await logAction('create', 'rh', `Nouvel employé '${payload.nom} ${payload.prenom}' créé (Site: ${payload.site}, Type: ${payload.type}, Salaire: ${payload.salaireBase} F)`, payload.id);
+    }
+
     if (modalMode === 'create' && isBatchMode) {
       showToast('Employé ajouté avec succès (Saisie à la chaîne).', 'success');
       setFormNom('');
@@ -170,6 +177,7 @@ export const Employees: React.FC = () => {
       return;
     }
     if (confirm('Voulez-vous vraiment supprimer cet employé ?')) {
+      const targetEmp = employees.find(e => e.id === id);
       const updatedEmployees = employees.filter(emp => emp.id !== id);
       const value: RhAppDataPayload = {
         employees: updatedEmployees,
@@ -178,6 +186,7 @@ export const Employees: React.FC = () => {
         visibleSundays
       };
       await saveRhAppData(value);
+      await logAction('delete', 'rh', `Employé '${targetEmp?.nom} ${targetEmp?.prenom}' (ID: ${id}) supprimé définitivement`, id);
       showToast('Employé supprimé.', 'success');
     }
   };
@@ -200,6 +209,7 @@ export const Employees: React.FC = () => {
         visibleSundays
       };
       await saveRhAppData(value);
+      await logAction('update', 'rh', `Employé '${emp.nom} ${emp.prenom}' marqué comme Licencié / Fin de contrat`, emp.id);
       showToast(`${emp.nom} ${emp.prenom} a été transféré(e) dans les licenciés.`, 'info');
     }
   };
@@ -222,6 +232,7 @@ export const Employees: React.FC = () => {
         visibleSundays
       };
       await saveRhAppData(value);
+      await logAction('update', 'rh', `Employé '${emp.nom} ${emp.prenom}' réintégré dans les effectifs actifs`, emp.id);
       showToast(`${emp.nom} ${emp.prenom} a été réintégré(e) dans les effectifs actifs !`, 'success');
     }
   };
@@ -455,9 +466,13 @@ export const Employees: React.FC = () => {
           )}
 
           <ExportButton 
+            pdfLabel="Document"
             onPDF={() => setShowExportModal(true)} 
-            onXLSX={() => exportPersonnelXLSX({ site: filterSite, type: filterType })} 
-            className="btn-secondary py-1 px-2.5 text-sm"
+            onXLSX={() => exportPersonnelXLSX({ 
+              site: filterSite, 
+              type: filterType, 
+              statut: activeSubTab === 'licencies' ? 'renvoye' : undefined 
+            })} 
           />
 
           {hasAccess('employes', 'add') && (
@@ -805,14 +820,22 @@ export const Employees: React.FC = () => {
             exportPersonnelPDF({
               exportColumns: selectedCols,
               customColumns: customCols,
-              filters: { site: filterSite, type: filterType },
+              filters: { 
+                site: filterSite, 
+                type: filterType, 
+                statut: activeSubTab === 'licencies' ? 'renvoye' : undefined 
+              },
             })
           }
           onExportDocx={(selectedCols, customCols) =>
             exportPersonnelDOCX({
               exportColumns: selectedCols,
               customColumns: customCols,
-              filters: { site: filterSite, type: filterType },
+              filters: { 
+                site: filterSite, 
+                type: filterType, 
+                statut: activeSubTab === 'licencies' ? 'renvoye' : undefined 
+              },
             })
           }
         />

@@ -12,6 +12,7 @@ import {
   removeAccents,
   formatMoney,
   getDateSuffix,
+  getExportFileSuffix,
   MONTHS_FR,
 } from './exportRHHelpers';
 
@@ -64,9 +65,17 @@ export const exportPersonnelPDF = (
 ): void => {
   const { exportColumns = ['nomComplet', 'type', 'statut', 'site', 'contact', 'salaire'], customColumns = [], filters = {} } = options;
 
-  let list = [...employees];
+  const isDismissedFilter = filters.statut === 'renvoye';
+
+  // Par défaut, seuls les employés actifs apparaissent sauf si 'renvoye' est explicitement demandé
+  let list = employees.filter(e => e.statut !== 'renvoye');
+  if (isDismissedFilter) {
+    list = employees.filter(e => e.statut === 'renvoye');
+  } else if (filters.statut && filters.statut !== 'all') {
+    list = employees.filter(e => e.statut === filters.statut);
+  }
+
   if (filters.site && filters.site !== 'all') list = list.filter(e => e.site === filters.site);
-  if (filters.statut && filters.statut !== 'all') list = list.filter(e => e.statut === filters.statut);
   if (filters.type && filters.type !== 'all') list = list.filter(e => e.type === filters.type);
 
   list.sort((a, b) => {
@@ -76,14 +85,14 @@ export const exportPersonnelPDF = (
   });
 
   if (list.length === 0) {
-    showToast('Aucun employé à exporter.', 'warning');
+    showToast(isDismissedFilter ? 'Aucun employé licencié à exporter.' : 'Aucun employé actif à exporter.', 'warning');
     return;
   }
 
   const colDefs: Record<PersonnelColumn, { label: string; getValue: (e: RhEmployee) => string }> = {
     nomComplet: { label: 'Nom & Prenom', getValue: e => removeAccents(`${e.nom} ${e.prenom}`) },
     type:       { label: 'Type',         getValue: e => e.type === 'temporaire' ? 'TEMP' : 'CDI/CDD' },
-    statut:     { label: 'Statut',       getValue: e => e.statut === 'renvoye' ? 'RENVOYE' : 'ACTIF' },
+    statut:     { label: 'Statut',       getValue: e => e.statut === 'renvoye' ? 'FIN CONTRAT' : 'ACTIF' },
     site:       { label: 'Site',         getValue: e => removeAccents(e.site) },
     contact:    { label: 'Contact',      getValue: e => e.contact || '' },
     salaire:    { label: 'Salaire',      getValue: e => formatMoney(e.salaireBase) },
@@ -95,8 +104,9 @@ export const exportPersonnelPDF = (
   const totalCols = allColLabels.length;
   const orientation = totalCols > 7 ? 'landscape' : 'portrait';
   const doc = new jsPDF({ orientation }) as any;
+  const docTitle = isDismissedFilter ? 'REGISTRE DU PERSONNEL - LICENCIES & ANCIENS' : 'REGISTRE DU PERSONNEL';
 
-  const startY = addPdfHeaderRH(doc, 'LISTE DU PERSONNEL', getLogo());
+  const startY = addPdfHeaderRH(doc, docTitle, getLogo());
 
   const body = list.map((e, i) => {
     const row: any[] = [i + 1, ...activeCols.map(c => colDefs[c].getValue(e))];
@@ -129,7 +139,7 @@ export const exportPersonnelPDF = (
     },
   });
 
-  doc.save('echos_personnel.pdf');
+  doc.save(`echos_personnel_${getExportFileSuffix()}.pdf`);
   showToast('Liste du personnel exportée en PDF !', 'success');
 };
 
@@ -148,8 +158,11 @@ export const exportAttendancePDF = (
 ): void => {
   const { year, month } = filters;
 
-  if (employees.length === 0) {
-    showToast('Aucun employé à exporter.', 'warning');
+  // Filtrer uniquement les employés actifs
+  const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+
+  if (activeEmployees.length === 0) {
+    showToast('Aucun employé actif à exporter.', 'warning');
     return;
   }
 
@@ -171,7 +184,7 @@ export const exportAttendancePDF = (
     'Total Absences',
   ];
 
-  const body = employees.map(emp => {
+  const body = activeEmployees.map(emp => {
     let totalAbs = 0;
     const cells: any[] = [removeAccents(`${emp.nom} ${emp.prenom}`)];
 
@@ -247,7 +260,8 @@ export const exportAttendancePDF = (
     },
   });
 
-  doc.save('echos_pointage.pdf');
+  const monthNum = String(month + 1).padStart(2, '0');
+  doc.save(`echos_pointage_${year}-${monthNum}_${getExportFileSuffix()}.pdf`);
   showToast('Fiche de pointage exportée en PDF !', 'success');
 };
 
@@ -258,8 +272,11 @@ export const exportAttendanceTodayPDF = (
   employees: RhEmployee[],
   attendance: Record<string, number>
 ): void => {
-  if (employees.length === 0) {
-    showToast('Aucun employé à exporter.', 'warning');
+  // Filtrer uniquement les employés actifs
+  const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+
+  if (activeEmployees.length === 0) {
+    showToast('Aucun employé actif à exporter.', 'warning');
     return;
   }
 
@@ -287,7 +304,7 @@ export const exportAttendanceTodayPDF = (
     'Pas encore embauche': { color: [156, 163, 175], style: 'italic' },
   };
 
-  const body = employees.map(emp => {
+  const body = activeEmployees.map(emp => {
     const nomComplet = removeAccents(`${emp.nom} ${emp.prenom}`);
 
     if (emp.statut === 'renvoye' && emp.dateRenvoi) {
@@ -336,7 +353,7 @@ export const exportAttendanceTodayPDF = (
     },
   });
 
-  doc.save(`echos_presence_${dateStr}.pdf`);
+  doc.save(`echos_presence_${getExportFileSuffix()}.pdf`);
   showToast('Présence du jour exportée en PDF !', 'success');
 };
 
@@ -346,15 +363,18 @@ export const exportAttendanceTodayPDF = (
 export const exportPayrollPDF = (
   payrollData: PayrollEntry[]
 ): void => {
-  if (payrollData.length === 0) {
-    showToast('Aucune donnée de paie à exporter.', 'warning');
+  // Filtrer uniquement les employés actifs
+  const activePayroll = payrollData.filter(p => p.emp.statut !== 'renvoye');
+
+  if (activePayroll.length === 0) {
+    showToast('Aucune donnée de paie pour les employés actifs à exporter.', 'warning');
     return;
   }
 
   const doc = new jsPDF() as any;
   let y = addPdfHeaderRH(doc, 'BULLETINS DE PAIE', getLogo());
 
-  payrollData.forEach(p => {
+  activePayroll.forEach(p => {
     // Nouvelle page si débordement
     if (y > 220) {
       doc.addPage();
@@ -443,7 +463,7 @@ export const exportPayrollPDF = (
     y += 65;
   });
 
-  doc.save('echos_bulletins.pdf');
+  doc.save(`echos_bulletins_${getExportFileSuffix()}.pdf`);
   showToast('Bulletins de paie exportés en PDF !', 'success');
 };
 
@@ -501,7 +521,7 @@ export const exportRHHistoryPDF = (
     finalY
   );
 
-  const fname = removeAccents(`historique_${employee.nom}_${employee.prenom}_${year}`).replace(/\s/g, '_');
+  const fname = removeAccents(`historique_${employee.nom}_${employee.prenom}_${year}_${getExportFileSuffix()}`).replace(/\s/g, '_');
   doc.save(`${fname}.pdf`);
   showToast('Historique exporté en PDF !', 'success');
 };

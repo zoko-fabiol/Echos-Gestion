@@ -8,8 +8,8 @@ import {
   Trash2, Save, X, Key, Mail, Shield, Eye,
   LayoutDashboard, Users, CalendarDays, Coins, 
   LayoutGrid, ShoppingCart, Package, CreditCard, 
-  Factory, Settings, Activity, LogIn, Download, 
-  Clock, PlusCircle, Search, Filter, Bot
+  Factory, Settings, Activity, LogIn, LogOut, Download, 
+  Clock, PlusCircle, Search, Filter, Bot, ShieldCheck, AlertTriangle
 } from 'lucide-react';
 import { showToast } from '../components/ui/Toast';
 import { logAction } from '../services/logService';
@@ -104,12 +104,40 @@ export const Comptes: React.FC = () => {
           icon: <LogIn className="w-4 h-4" />,
           label: 'Connexion'
         };
+      case 'logout':
+        return {
+          bg: 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700',
+          text: 'text-slate-600 dark:text-slate-300',
+          icon: <LogOut className="w-4 h-4" />,
+          label: 'Déconnexion'
+        };
+      case 'auth_fail':
+        return {
+          bg: 'bg-rose-50 dark:bg-rose-950/20 border-rose-200 dark:border-rose-900/40',
+          text: 'text-rose-700 dark:text-rose-400',
+          icon: <AlertTriangle className="w-4 h-4" />,
+          label: 'Échec Auth'
+        };
       case 'ai_command':
         return {
           bg: 'bg-teal-50 dark:bg-teal-950/20 border-teal-100 dark:border-teal-900/35',
           text: 'text-teal-700 dark:text-teal-400',
           icon: <Bot className="w-4 h-4" />,
           label: 'Commande IA'
+        };
+      case 'settings':
+        return {
+          bg: 'bg-amber-50 dark:bg-amber-950/20 border-amber-100 dark:border-amber-900/35',
+          text: 'text-amber-700 dark:text-amber-400',
+          icon: <Settings className="w-4 h-4" />,
+          label: 'Paramètres'
+        };
+      case 'security':
+        return {
+          bg: 'bg-cyan-50 dark:bg-cyan-950/20 border-cyan-100 dark:border-cyan-900/35',
+          text: 'text-cyan-700 dark:text-cyan-400',
+          icon: <ShieldCheck className="w-4 h-4" />,
+          label: 'Sécurité'
         };
       default:
         return {
@@ -479,6 +507,10 @@ export const Comptes: React.FC = () => {
                   <option value="export">Exports (PDF/Excel)</option>
                   <option value="ai_command">Commandes IA</option>
                   <option value="login">Connexions</option>
+                  <option value="logout">Déconnexions</option>
+                  <option value="auth_fail">Échecs d'authentification</option>
+                  <option value="settings">Paramètres & Sauvegardes</option>
+                  <option value="security">Sécurité & PIN</option>
                 </select>
 
                 <select

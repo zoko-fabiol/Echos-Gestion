@@ -7,6 +7,17 @@
 import XLSXStyle from 'xlsx-js-style';
 const { utils, writeFile } = XLSXStyle;
 
+/** Récupère le logo de l'entreprise depuis le localStorage (base64) */
+const getLogoBase64 = (): string | null => localStorage.getItem('stock_expert_logo');
+
+/** Récupère le nom de l'entreprise depuis le localStorage */
+const getCompanyName = (): string => {
+  try {
+    const c = JSON.parse(localStorage.getItem('stock_expert_company') || '{}');
+    return c.name || 'Echo Gestion';
+  } catch { return 'Echo Gestion'; }
+};
+
 import {
   filterByTime,
   formatDate,
@@ -14,6 +25,7 @@ import {
   getFilterLabel,
   getFilterSuffix,
   getDateSuffix,
+  getExportFileSuffix,
 } from './exportHelpers';
 
 import { showToast } from '../components/ui/Toast';
@@ -80,14 +92,28 @@ const totalStyle = (align: 'left' | 'center' | 'right' = 'right') => ({
   },
 });
 
-/** Style titre du rapport (ligne 1) */
+/** Style bandeau entreprise (ligne 0) */
+const companyBannerStyle = () => ({
+  font: { bold: true, color: { rgb: WHITE }, sz: 16, name: 'Calibri' },
+  fill: { fgColor: { rgb: '0F5132' } },
+  alignment: { horizontal: 'left', vertical: 'center' },
+});
+
+/** Style sous-bandeau entreprise (ligne 1) */
+const companySubStyle = () => ({
+  font: { italic: true, color: { rgb: WHITE }, sz: 9, name: 'Calibri' },
+  fill: { fgColor: { rgb: '0F5132' } },
+  alignment: { horizontal: 'left', vertical: 'center' },
+});
+
+/** Style titre du rapport (ligne 2) */
 const titleStyle = () => ({
   font: { bold: true, color: { rgb: WHITE }, sz: 13, name: 'Calibri' },
   fill: { fgColor: { rgb: BRAND } },
   alignment: { horizontal: 'left', vertical: 'center' },
 });
 
-/** Style sous-titre / métadonnées (ligne 2) */
+/** Style sous-titre / métadonnées (ligne 3) */
 const subtitleStyle = () => ({
   font: { italic: true, color: { rgb: BRAND }, sz: 9, name: 'Calibri' },
   fill: { fgColor: { rgb: ACCENT } },
@@ -124,24 +150,40 @@ const buildStyledSheet = (
   const nCols = cols.length;
   let r = 0; // ligne courante (0-indexed)
 
-  // ── Ligne 0 : titre ──────────────────────────────────────────
+  const companyName = getCompanyName();
+
+  // ── Ligne 0 : bandeau entreprise (logo textuel) ───────────────
+  ws[utils.encode_cell({ r, c: 0 })] = { v: `🏢  ${companyName}`, t: 's', s: companyBannerStyle() };
+  for (let c = 1; c < nCols; c++) {
+    ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: companyBannerStyle() };
+  }
+  r++;
+
+  // ── Ligne 1 : sous-bandeau entreprise ────────────────────────
+  ws[utils.encode_cell({ r, c: 0 })] = { v: 'Echo Gestion v2.0  |  Document officiel', t: 's', s: companySubStyle() };
+  for (let c = 1; c < nCols; c++) {
+    ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: companySubStyle() };
+  }
+  r++;
+
+  // ── Ligne 2 : titre du rapport ────────────────────────────────
   ws[utils.encode_cell({ r, c: 0 })] = { v: title, t: 's', s: titleStyle() };
   for (let c = 1; c < nCols; c++) {
     ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: titleStyle() };
   }
   r++;
 
-  // ── Ligne 1 : sous-titre ─────────────────────────────────────
+  // ── Ligne 3 : sous-titre ─────────────────────────────────────
   ws[utils.encode_cell({ r, c: 0 })] = { v: subtitle, t: 's', s: subtitleStyle() };
   for (let c = 1; c < nCols; c++) {
     ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: subtitleStyle() };
   }
   r++;
 
-  // ── Ligne 2 : vide ───────────────────────────────────────────
+  // ── Ligne 4 : vide ───────────────────────────────────────────
   r++;
 
-  // ── Ligne 3 : en-têtes colonnes ──────────────────────────────
+  // ── Ligne 5 : en-têtes colonnes ──────────────────────────────
   cols.forEach((col, c) => {
     ws[utils.encode_cell({ r, c })] = {
       v: col.label,
@@ -187,10 +229,12 @@ const buildStyledSheet = (
     r++;
   });
 
-  // ── Merges titre et sous-titre ────────────────────────────────
+  // ── Merges : bandeau entreprise, sous-bandeau, titre, sous-titre ──
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: nCols - 1 } },
     { s: { r: 1, c: 0 }, e: { r: 1, c: nCols - 1 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: nCols - 1 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: nCols - 1 } },
   ];
 
   // ── Largeurs colonnes ─────────────────────────────────────────
@@ -199,8 +243,38 @@ const buildStyledSheet = (
   // ── Range ────────────────────────────────────────────────────
   ws['!ref'] = utils.encode_range({ r: 0, c: 0 }, { r: r - 1, c: nCols - 1 });
 
-  // ── Hauteur ligne header ──────────────────────────────────────
-  ws['!rows'] = [{ hpt: 22 }, { hpt: 16 }, { hpt: 6 }, { hpt: 22 }];
+  // ── Hauteurs de lignes ────────────────────────────────────────
+  ws['!rows'] = [
+    { hpt: 28 }, // bandeau entreprise
+    { hpt: 16 }, // sous-bandeau
+    { hpt: 22 }, // titre rapport
+    { hpt: 16 }, // sous-titre
+    { hpt: 6  }, // vide
+    { hpt: 22 }, // en-têtes colonnes
+  ];
+
+  // ── Logo en image OOXML (si disponible via xlsx-js-style) ─────
+  const logoB64 = getLogoBase64();
+  if (logoB64) {
+    try {
+      // Extraire la partie base64 pure (sans le préfixe data:image/xxx;base64,)
+      const b64Match = logoB64.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+      if (b64Match) {
+        const imgType = b64Match[1] === 'jpg' ? 'jpeg' : b64Match[1];
+        const imgData = b64Match[2];
+        // xlsx-js-style hérite de SheetJS Pro — tentative d'ajout image
+        if (!ws['!images']) ws['!images'] = [];
+        ws['!images'].push({
+          '!pos': { r: 0, c: 0, x: 2, y: 2, w: 48, h: 44 },
+          '!datatype': 'base64',
+          '!data': imgData,
+          '!ext': imgType,
+        });
+      }
+    } catch (_e) {
+      // Silently ignore if image embedding is not supported
+    }
+  }
 
   return ws;
 };
@@ -274,7 +348,7 @@ export const exportInventoryXLSX = (
   utils.book_append_sheet(wb, ws, 'Inventaire');
 
   const suffix = typeFilter === 'all' ? 'Tout' : typeFilter === 'finished' ? 'Produits-finis' : 'Matieres';
-  writeFile(wb, `Inventaire_${suffix}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Inventaire_${suffix}_${getExportFileSuffix()}.xlsx`);
   showToast('Inventaire exporté en Excel avec succès !', 'success');
 };
 
@@ -337,7 +411,7 @@ export const exportHistoryXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Historique Ventes');
-  writeFile(wb, `Historique_Ventes_${getFilterSuffix(filterValue)}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Historique_Ventes_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.xlsx`);
   showToast('Historique des ventes exporté en Excel !', 'success');
 };
 
@@ -411,7 +485,7 @@ export const exportExpensesXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Depenses');
-  writeFile(wb, `Depenses_${getFilterSuffix(filterValue)}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Depenses_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.xlsx`);
   showToast('Dépenses exportées en Excel !', 'success');
 };
 
@@ -420,9 +494,10 @@ export const exportExpensesXLSX = (
 // ================================================================
 export const exportProductionXLSX = (
   productions: Production[],
-  filterValue: string = 'all'
+  filterValue: string = 'all',
+  targetYear?: number
 ): void => {
-  const list = filterByTime(productions, filterValue).sort(
+  const list = filterByTime(productions, filterValue, targetYear).sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
   );
 
@@ -474,7 +549,7 @@ export const exportProductionXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Productions');
-  writeFile(wb, `Production_${getFilterSuffix(filterValue)}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Production_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.xlsx`);
   showToast('Productions exportées en Excel !', 'success');
 };
 
@@ -483,9 +558,10 @@ export const exportProductionXLSX = (
 // ================================================================
 export const exportRawMaterialXLSX = (
   rawMaterials: RawMaterial[],
-  filterValue: string = 'all'
+  filterValue: string = 'all',
+  targetYear?: number
 ): void => {
-  const list = filterByTime(rawMaterials, filterValue).sort(
+  const list = filterByTime(rawMaterials, filterValue, targetYear).sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
   );
 
@@ -525,7 +601,7 @@ export const exportRawMaterialXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Matieres Premieres');
-  writeFile(wb, `Matieres_Premieres_${getFilterSuffix(filterValue)}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Matieres_Premieres_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.xlsx`);
   showToast('Matières premières exportées en Excel !', 'success');
 };
 
@@ -581,6 +657,6 @@ export const exportIncomeXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Rentrees Argent');
-  writeFile(wb, `Rentrees_Argent_${getFilterSuffix(filterValue)}_${getDateSuffix()}.xlsx`);
+  writeFile(wb, `Rentrees_Argent_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.xlsx`);
   showToast("Rentrées d'argent exportées en Excel !", 'success');
 };

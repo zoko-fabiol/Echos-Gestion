@@ -86,7 +86,7 @@ export const ExportPersonnelModal: React.FC<ExportPersonnelModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="Exporter le personnel en PDF"
+      title="Exporter le registre du personnel"
       size="md"
     >
       {/* Colonnes disponibles */}

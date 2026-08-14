@@ -28,6 +28,10 @@ interface ExportButtonProps {
   onPDF?: () => void;
   /** Callback déclenché lors du clic Excel. Si absent, bouton Excel masqué. */
   onXLSX?: () => void;
+  /** Libellé personnalisé pour le bouton PDF (défaut : 'PDF') */
+  pdfLabel?: string;
+  /** Libellé personnalisé pour le bouton Excel (défaut : 'Excel') */
+  xlsxLabel?: string;
   /** Afficher les libellés texte à côté des icônes (défaut : true) */
   showLabels?: boolean;
   /** Classes supplémentaires pour le conteneur */
@@ -42,6 +46,8 @@ interface ExportButtonProps {
 export const ExportButton: React.FC<ExportButtonProps> = ({
   onPDF,
   onXLSX,
+  pdfLabel = 'PDF',
+  xlsxLabel = 'Excel',
   showLabels = true,
   className = '',
   size = 'sm',
@@ -51,7 +57,7 @@ export const ExportButton: React.FC<ExportButtonProps> = ({
       onPDF?.();
     } catch (err: any) {
       console.error('[ExportPDF] Error:', err);
-      showToast("Erreur lors de l'export PDF.", 'error');
+      showToast("Erreur lors de l'export.", 'error');
     }
   };
 
@@ -67,20 +73,20 @@ export const ExportButton: React.FC<ExportButtonProps> = ({
   if (!onPDF && !onXLSX) return null;
 
   return (
-    <div className={`flex flex-wrap items-center gap-2 ${className}`}>
+    <div className={`flex flex-row flex-nowrap items-center gap-1.5 sm:gap-2 ${className}`}>
       {onPDF && (
         <button
           type="button"
           onClick={handlePDF}
-          title="Exporter en PDF"
-          className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer"
+          title={`Exporter en ${pdfLabel}`}
+          className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-[11px] sm:text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer flex-shrink-0"
         >
           <span className="text-red-500 flex items-center justify-center flex-shrink-0">
             <PdfIcon />
           </span>
           {showLabels && (
-            <span className="text-left leading-tight">
-              Exporter<br/>en PDF
+            <span className="text-left leading-tight whitespace-nowrap">
+              {pdfLabel}
             </span>
           )}
         </button>
@@ -90,15 +96,15 @@ export const ExportButton: React.FC<ExportButtonProps> = ({
         <button
           type="button"
           onClick={handleXLSX}
-          title="Exporter en Excel"
-          className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer"
+          title={`Exporter en ${xlsxLabel}`}
+          className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-[11px] sm:text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-1.5 sm:gap-2 cursor-pointer flex-shrink-0"
         >
-          <span className="text-emerald-650 flex items-center justify-center flex-shrink-0">
+          <span className="text-emerald-600 flex items-center justify-center flex-shrink-0">
             <ExcelIcon />
           </span>
           {showLabels && (
-            <span className="text-left leading-tight">
-              Exporter<br/>en Excel
+            <span className="text-left leading-tight whitespace-nowrap">
+              {xlsxLabel}
             </span>
           )}
         </button>
@@ -117,19 +123,19 @@ interface ExportButtonGroupProps {
 }
 
 export const ExportButtonGroup: React.FC<ExportButtonGroupProps> = ({ onPDF, onXLSX, disabled }) => (
-  <div className="flex items-center gap-2">
+  <div className="flex flex-row flex-nowrap items-center gap-1.5 sm:gap-2">
     {onPDF && (
       <button
         type="button"
         onClick={onPDF}
         disabled={disabled}
-        className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-[11px] sm:text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-1.5 sm:gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex-shrink-0"
       >
         <span className="text-red-500 flex items-center justify-center flex-shrink-0">
           <PdfIcon />
         </span>
-        <span className="text-left leading-tight">
-          Exporter<br/>en PDF
+        <span className="text-left leading-tight whitespace-nowrap">
+          PDF
         </span>
       </button>
     )}
@@ -138,13 +144,13 @@ export const ExportButtonGroup: React.FC<ExportButtonGroupProps> = ({ onPDF, onX
         type="button"
         onClick={onXLSX}
         disabled={disabled}
-        className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        className="px-2.5 sm:px-3.5 py-1.5 sm:py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-[11px] sm:text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-1.5 sm:gap-2 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex-shrink-0"
       >
-        <span className="text-emerald-650 flex items-center justify-center flex-shrink-0">
+        <span className="text-emerald-600 flex items-center justify-center flex-shrink-0">
           <ExcelIcon />
         </span>
-        <span className="text-left leading-tight">
-          Exporter<br/>en Excel
+        <span className="text-left leading-tight whitespace-nowrap">
+          Excel
         </span>
       </button>
     )}

@@ -7,9 +7,20 @@ import XLSXStyle from 'xlsx-js-style';
 const { utils, writeFile } = XLSXStyle;
 
 import { showToast } from '../components/ui/Toast';
-import { getDateSuffix, MONTHS_FR, removeAccents } from './exportRHHelpers';
+import { getDateSuffix, getExportFileSuffix, MONTHS_FR, removeAccents } from './exportRHHelpers';
 
 import type { RhEmployee } from '../types/database';
+
+/** Récupère le nom de l'entreprise depuis le localStorage */
+const getCompanyName = (): string => {
+  try {
+    const c = JSON.parse(localStorage.getItem('stock_expert_company') || '{}');
+    return c.name || 'Echo Gestion';
+  } catch { return 'Echo Gestion'; }
+};
+
+/** Récupère le logo (base64) depuis le localStorage */
+const getLogoBase64 = (): string | null => localStorage.getItem('stock_expert_logo');
 
 // ================================================================
 // DESIGN SYSTEM
@@ -62,6 +73,20 @@ const subtitleStyle = () => ({
   alignment: { horizontal: 'left', vertical: 'center' },
 });
 
+/** Style bandeau entreprise (vert foncé RH) */
+const companyBannerStyle = () => ({
+  font: { bold: true, color: { rgb: WHITE }, sz: 16, name: 'Calibri' },
+  fill: { fgColor: { rgb: '0F5132' } },
+  alignment: { horizontal: 'left', vertical: 'center' },
+});
+
+/** Style sous-bandeau entreprise */
+const companySubStyle = () => ({
+  font: { italic: true, color: { rgb: WHITE }, sz: 9, name: 'Calibri' },
+  fill: { fgColor: { rgb: '0F5132' } },
+  alignment: { horizontal: 'left', vertical: 'center' },
+});
+
 const totalRowStyle = (align: 'left' | 'center' | 'right' = 'right') => ({
   font: { bold: true, color: { rgb: BRAND }, sz: 10, name: 'Calibri' },
   fill: { fgColor: { rgb: TOTAL_BG } },
@@ -91,20 +116,32 @@ const buildStyledSheet = (title: string, subtitle: string, cols: ColDef[], style
   const nCols = cols.length;
   let r = 0;
 
-  // Titre
+  const companyName = getCompanyName();
+
+  // Bandeau entreprise (ligne 0)
+  ws[utils.encode_cell({ r, c: 0 })] = { v: `🏢  ${companyName}`, t: 's', s: companyBannerStyle() };
+  for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: companyBannerStyle() };
+  r++;
+
+  // Sous-bandeau (ligne 1)
+  ws[utils.encode_cell({ r, c: 0 })] = { v: 'Echo Gestion v2.0  |  Module RH & Paie  |  Document officiel', t: 's', s: companySubStyle() };
+  for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: companySubStyle() };
+  r++;
+
+  // Titre (ligne 2)
   ws[utils.encode_cell({ r, c: 0 })] = { v: title,    t: 's', s: titleStyle() };
   for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: titleStyle() };
   r++;
 
-  // Sous-titre
+  // Sous-titre (ligne 3)
   ws[utils.encode_cell({ r, c: 0 })] = { v: subtitle, t: 's', s: subtitleStyle() };
   for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: subtitleStyle() };
   r++;
 
-  // Ligne vide
+  // Ligne vide (ligne 4)
   r++;
 
-  // En-têtes colonnes
+  // En-têtes colonnes (ligne 5)
   cols.forEach((col, c) => {
     ws[utils.encode_cell({ r, c })] = { v: col.label, t: 's', s: colHeaderStyle(col.align ?? 'left') };
   });
@@ -143,10 +180,38 @@ const buildStyledSheet = (title: string, subtitle: string, cols: ColDef[], style
   ws['!merges'] = [
     { s: { r: 0, c: 0 }, e: { r: 0, c: nCols - 1 } },
     { s: { r: 1, c: 0 }, e: { r: 1, c: nCols - 1 } },
+    { s: { r: 2, c: 0 }, e: { r: 2, c: nCols - 1 } },
+    { s: { r: 3, c: 0 }, e: { r: 3, c: nCols - 1 } },
   ];
   ws['!cols']  = cols.map(col => ({ wch: col.width }));
   ws['!ref']   = utils.encode_range({ r: 0, c: 0 }, { r: r - 1, c: nCols - 1 });
-  ws['!rows']  = [{ hpt: 22 }, { hpt: 16 }, { hpt: 6 }, { hpt: 22 }];
+  ws['!rows']  = [
+    { hpt: 28 }, // bandeau entreprise
+    { hpt: 16 }, // sous-bandeau
+    { hpt: 22 }, // titre rapport
+    { hpt: 16 }, // sous-titre
+    { hpt: 6  }, // vide
+    { hpt: 22 }, // en-têtes
+  ];
+
+  // Logo en image OOXML (tentative)
+  const logoB64 = getLogoBase64();
+  if (logoB64) {
+    try {
+      const b64Match = logoB64.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/);
+      if (b64Match) {
+        const imgType = b64Match[1] === 'jpg' ? 'jpeg' : b64Match[1];
+        const imgData = b64Match[2];
+        if (!ws['!images']) ws['!images'] = [];
+        ws['!images'].push({
+          '!pos': { r: 0, c: 0, x: 2, y: 2, w: 48, h: 44 },
+          '!datatype': 'base64',
+          '!data': imgData,
+          '!ext': imgType,
+        });
+      }
+    } catch (_e) { /* silently ignore */ }
+  }
 
   return ws;
 };
@@ -164,9 +229,17 @@ export const exportPersonnelXLSX = (
   employees: RhEmployee[],
   filters: PersonnelFilters = {}
 ): void => {
-  let list = [...employees];
+  const isDismissedFilter = filters.statut === 'renvoye';
+
+  // Par défaut, seuls les employés actifs apparaissent sauf si 'renvoye' est explicitement demandé
+  let list = employees.filter(e => e.statut !== 'renvoye');
+  if (isDismissedFilter) {
+    list = employees.filter(e => e.statut === 'renvoye');
+  } else if (filters.statut && filters.statut !== 'all') {
+    list = employees.filter(e => e.statut === filters.statut);
+  }
+
   if (filters.site   && filters.site   !== 'all') list = list.filter(e => e.site    === filters.site);
-  if (filters.statut && filters.statut !== 'all') list = list.filter(e => e.statut  === filters.statut);
   if (filters.type   && filters.type   !== 'all') list = list.filter(e => e.type    === filters.type);
 
   list.sort((a, b) => {
@@ -175,7 +248,7 @@ export const exportPersonnelXLSX = (
   });
 
   if (list.length === 0) {
-    showToast('Aucun employé à exporter.', 'warning');
+    showToast(isDismissedFilter ? 'Aucun employé licencié à exporter.' : 'Aucun employé actif à exporter.', 'warning');
     return;
   }
 
@@ -187,68 +260,76 @@ export const exportPersonnelXLSX = (
     { label: 'Statut',        width: 12, align: 'center' },
     { label: 'Site',          width: 18 },
     { label: 'Contact',       width: 18 },
-    { label: 'Salaire (FCFA)', width: 18, align: 'right', numFmt: '#,##0' },
+    { label: 'Salaire Base',  width: 16, align: 'right', numFmt: '#,##0 "F"' },
   ];
-
-  // Totaux
-  const activeList  = list.filter(e => e.statut !== 'renvoye');
-  const totalSalary = activeList.reduce((s, e) => s + (e.salaireBase || 0), 0);
 
   const rows: StyledRow[] = list.map((e, idx) => ({
     values: [
       idx + 1,
       e.nom,
       e.prenom,
-      e.type === 'temporaire' ? 'Temporaire' : 'Permanent',
-      e.statut === 'renvoye' ? 'Renvoyé' : 'Actif',
+      e.type === 'temporaire' ? 'Temporaire' : 'CDI / CDD',
+      e.statut === 'renvoye' ? 'Fin Contrat' : 'Actif',
       e.site,
-      e.contact || '',
-      e.salaireBase,
+      e.contact || '—',
+      e.salaireBase || 0,
     ],
-    rowType: e.statut === 'renvoye' ? 'renvoy' : undefined,
-    colors: e.statut !== 'renvoye'
-      ? { 4: BRAND, 7: DARK }
-      : undefined,
+    colors: {
+      4: e.statut === 'renvoye' ? 'E74C3C' : BRAND,
+      7: BRAND,
+    },
   }));
+
+  // Ligne de total
+  const totalSalaires = list.reduce((s, e) => s + (e.salaireBase || 0), 0);
+  const activeCount   = list.filter(e => e.statut !== 'renvoye').length;
+  const renvoyeCount  = list.filter(e => e.statut === 'renvoye').length;
 
   rows.push({
     values: [
-      '', `${activeList.length} actifs / ${list.length} total`,
-      '', '', '', '', '', totalSalary,
+      'TOTAL', '', '',
+      `${list.length} employé(s)`,
+      isDismissedFilter ? `${renvoyeCount} licencié(s)` : `${activeCount} actif(s)`,
+      '', '',
+      totalSalaires,
     ],
     rowType: 'total',
-    aligns: { 0: 'center', 1: 'left' },
+    aligns: { 0: 'center', 7: 'right' },
   });
 
+  const sheetTitle = isDismissedFilter 
+    ? 'REGISTRE DU PERSONNEL - LICENCIES & ANCIENS EMPLOYES' 
+    : 'REGISTRE OFFICIEL DU PERSONNEL';
+
   const ws = buildStyledSheet(
-    'LISTE DU PERSONNEL',
-    `Généré le ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`,
-    cols, rows
+    sheetTitle,
+    `Effectif : ${list.length} employé(s)  |  Généré le ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`,
+    cols,
+    rows
   );
 
   const wb = utils.book_new();
-  utils.book_append_sheet(wb, ws, 'Employés');
-  writeFile(wb, `echos_employes_${getDateSuffix()}.xlsx`);
-  showToast('Liste des employés exportée en Excel !', 'success');
+  utils.book_append_sheet(wb, ws, isDismissedFilter ? 'Licencies' : 'Personnel');
+  const filePrefix = isDismissedFilter ? 'echos_personnel_licencies' : 'echos_personnel';
+  writeFile(wb, `${filePrefix}_${getExportFileSuffix()}.xlsx`);
+  showToast(isDismissedFilter ? 'Liste des licenciés exportée en Excel !' : 'Registre du personnel exporté en Excel !', 'success');
 };
 
 // ================================================================
 // 2. EXPORT POINTAGE MENSUEL EXCEL – Stylisé avec légende
 // ================================================================
-interface AttendanceFilters {
-  year: number;
-  month: number; // 0-indexed
-}
-
 export const exportAttendanceXLSX = (
   employees: RhEmployee[],
   attendance: Record<string, number>,
-  filters: AttendanceFilters
+  filters: { year: number; month: number }
 ): void => {
   const { year, month } = filters;
 
-  if (employees.length === 0) {
-    showToast('Aucun employé à exporter.', 'warning');
+  // Filtrer uniquement les employés actifs
+  const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+
+  if (activeEmployees.length === 0) {
+    showToast('Aucun employé actif à exporter.', 'warning');
     return;
   }
 
@@ -258,30 +339,39 @@ export const exportAttendanceXLSX = (
     if (new Date(year, month, d).getDay() !== 0) workDays.push(d);
   }
 
-  const monthName = MONTHS_FR[month];
+  const nCols = workDays.length + 3;
+  const monthName = removeAccents(MONTHS_FR[month]);
+
   const ws: any = {};
-  const nCols = workDays.length + 3; // Nom + jours + Total Absences + Jours Effectifs
   let r = 0;
 
-  // ── Titre ────────────────────────────────────────────────────
-  const titleVal = `FEUILLE DE POINTAGE – ${removeAccents(monthName).toUpperCase()} ${year}`;
-  ws[utils.encode_cell({ r, c: 0 })] = { v: titleVal, t: 's', s: titleStyle() };
-  for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: titleStyle() };
+  // ── Ligne 0 : titre ──────────────────────────────────────────
+  ws[utils.encode_cell({ r, c: 0 })] = {
+    v: `POINTAGE MENSUEL – ${monthName.toUpperCase()} ${year}`,
+    t: 's',
+    s: titleStyle(),
+  };
+  for (let c = 1; c < nCols; c++) {
+    ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: titleStyle() };
+  }
   r++;
 
-  // ── Sous-titre ────────────────────────────────────────────────
-  const subVal = `Généré le ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`;
-  ws[utils.encode_cell({ r, c: 0 })] = { v: subVal, t: 's', s: subtitleStyle() };
-  for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: subtitleStyle() };
+  // ── Ligne 1 : sous-titre ─────────────────────────────────────
+  ws[utils.encode_cell({ r, c: 0 })] = {
+    v: `Effectif : ${activeEmployees.length} employé(s)  |  Généré le ${new Date().toLocaleDateString('fr-FR', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`,
+    t: 's',
+    s: subtitleStyle(),
+  };
+  for (let c = 1; c < nCols; c++) {
+    ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: subtitleStyle() };
+  }
   r++;
 
-  // ── Ligne vide ────────────────────────────────────────────────
+  // ── Ligne 2 : vide ───────────────────────────────────────────
   r++;
 
-  // ── En-têtes colonnes ─────────────────────────────────────────
-  // En-tête "Nom"
-  ws[utils.encode_cell({ r, c: 0 })] = { v: 'Employé', t: 's', s: colHeaderStyle('left') };
-  // Jours
+  // ── Ligne 3 : en-têtes colonnes ──────────────────────────────
+  ws[utils.encode_cell({ r, c: 0 })] = { v: 'Nom & Prénom', t: 's', s: colHeaderStyle('left') };
   workDays.forEach((d, i) => {
     const dayOfWeek = new Date(year, month, d).getDay();
     const isSat = dayOfWeek === 6;
@@ -297,13 +387,17 @@ export const exportAttendanceXLSX = (
   });
   // Totaux
   ws[utils.encode_cell({ r, c: workDays.length + 1 })] = {
-    v: 'Absences', t: 's', s: {
+    v: 'Absences',
+    t: 's',
+    s: {
       ...colHeaderStyle('center'),
       fill: { fgColor: { rgb: 'A93226' } },
     },
   };
   ws[utils.encode_cell({ r, c: workDays.length + 2 })] = {
-    v: 'Jours Travaillés', t: 's', s: {
+    v: 'Jours Travaillés',
+    t: 's',
+    s: {
       ...colHeaderStyle('center'),
       fill: { fgColor: { rgb: '1A5276' } },
     },
@@ -311,7 +405,7 @@ export const exportAttendanceXLSX = (
   r++;
 
   // ── Lignes employés ───────────────────────────────────────────
-  employees.forEach((emp, rowIdx) => {
+  activeEmployees.forEach((emp, rowIdx) => {
     const even = rowIdx % 2 === 0;
     let totalAbs = 0;
     let totalPresent = 0;
@@ -468,6 +562,7 @@ export const exportAttendanceXLSX = (
 
   const wb = utils.book_new();
   utils.book_append_sheet(wb, ws, 'Pointage');
-  writeFile(wb, `echos_pointage_${year}_${String(month + 1).padStart(2, '0')}.xlsx`);
+  const monthNum = String(month + 1).padStart(2, '0');
+  writeFile(wb, `echos_pointage_${year}_${monthNum}_${getExportFileSuffix()}.xlsx`);
   showToast('Pointage exporté en Excel !', 'success');
 };

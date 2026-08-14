@@ -73,17 +73,32 @@ export const getItemYearAndMonth = (dateStr: any): { year: number; month: number
 };
 
 /** Filtre un tableau d'objets avec champ `date` selon l'année sélectionnée et la période */
-export const filterByTime = <T extends { date: string }>(list: T[], filter: string, targetYear?: number): T[] => {
+export const filterByTime = <T extends { date: string }>(
+  list: T[],
+  filter: string,
+  targetYear?: number,
+  targetMonth?: number
+): T[] => {
   const now = new Date();
-  const currentYear = targetYear || now.getFullYear();
+  const currentYear = (targetYear !== undefined && targetYear !== -1) ? targetYear : now.getFullYear();
+
+  // Déterminer si un mois spécifique est demandé
+  let specificMonth = targetMonth;
+  if (specificMonth === undefined && filter.startsWith('month-')) {
+    specificMonth = parseInt(filter.replace('month-', ''), 10);
+  }
 
   return list.filter(item => {
     const parsed = getItemYearAndMonth(item.date);
     if (!parsed) return false;
 
-    // Filtre strict sur l'année sélectionnée
-    if (parsed.year !== currentYear) {
+    // Filtre sur l'année sélectionnée (si targetYear !== -1)
+    if (targetYear !== -1 && parsed.year !== currentYear) {
       return false;
+    }
+
+    if (specificMonth !== undefined && specificMonth !== -1) {
+      return parsed.month === specificMonth;
     }
 
     switch (filter) {
@@ -102,41 +117,79 @@ export const filterByTime = <T extends { date: string }>(list: T[], filter: stri
         return !isNaN(d.getTime()) && d >= start && d <= end;
       }
       case 'month':
-        return parsed.month === now.getMonth() && parsed.year === currentYear;
+        return parsed.month === now.getMonth() && (targetYear === -1 || parsed.year === currentYear);
       case 'year':
       default:
-        return parsed.year === currentYear;
+        return targetYear === -1 || parsed.year === currentYear;
     }
   });
 };
 
+const MONTH_NAMES_FR = [
+  'Janvier', 'Février', 'Mars', 'Avril', 'Mai', 'Juin',
+  'Juillet', 'Août', 'Septembre', 'Octobre', 'Novembre', 'Décembre'
+];
+
 /** Libellé lisible du filtre de période */
-export const getFilterLabel = (filter: string): string =>
-  ({
+export const getFilterLabel = (filter: string): string => {
+  if (filter.startsWith('month-')) {
+    const m = parseInt(filter.replace('month-', ''), 10);
+    return MONTH_NAMES_FR[m] || 'Ce mois';
+  }
+  return ({
     today: "Aujourd'hui",
     week: 'Cette semaine',
     month: 'Ce mois',
     year: 'Cette année',
     all: 'Tout',
-  }[filter] || 'Tout');
+  }[filter] || filter || 'Tout');
+};
 
 /** Suffixe pour le nom de fichier exporté */
-export const getFilterSuffix = (filter: string): string =>
-  ({
+export const getFilterSuffix = (filter: string): string => {
+  if (filter.startsWith('month-')) {
+    const m = parseInt(filter.replace('month-', ''), 10);
+    return (MONTH_NAMES_FR[m] || 'Mois').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  }
+  return ({
     today: "Aujourd-hui",
     week: 'Cette-semaine',
     month: 'Ce-mois',
     year: 'Cette-annee',
     all: 'Tout',
-  }[filter] || 'Tout');
+  }[filter] || filter || 'Tout');
+};
 
-/** Suffixe de date pour les noms de fichier */
+/** Extrait le premier prénom / nom de l'utilisateur connecté */
+export const getCurrentUserFirstName = (): string => {
+  try {
+    const raw = localStorage.getItem('stock_expert_user_session');
+    if (raw) {
+      const user = JSON.parse(raw);
+      const name = user.displayName || user.email?.split('@')[0] || '';
+      const firstName = name.trim().split(/[\s._-]+/)[0];
+      if (firstName) return firstName;
+    }
+  } catch {}
+  return 'Utilisateur';
+};
+
+/** Suffixe de date pour les noms de fichier (YYYY-MM-DD) */
 export const getDateSuffix = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
 
+/** Suffixe standard incluant la date et le premier nom de l'utilisateur: YYYY-MM-DD_Prenom */
+export const getExportFileSuffix = (): string => {
+  const dateStr = getDateSuffix();
+  const userStr = getCurrentUserFirstName();
+  return `${dateStr}_${userStr}`;
+};
+
 // --- Lecture des données partagées ---
+
+import defaultLogo from '../assets/company_logo.png';
 
 export const getCompanyInfo = (): { name: string; contact: string; footer: string } => {
   try {
@@ -146,7 +199,7 @@ export const getCompanyInfo = (): { name: string; contact: string; footer: strin
   }
 };
 
-export const getLogoData = (): string | null => localStorage.getItem('stock_expert_logo');
+export const getLogoData = (): string | null => localStorage.getItem('stock_expert_logo') || defaultLogo;
 
 // --- Header PDF commun (module Stock) ---
 
@@ -161,7 +214,13 @@ export const addPDFHeader = (doc: any, title: string, subtitle?: string): number
   const logoData = getLogoData();
   if (logoData) {
     try {
-      doc.addImage(logoData, 'PNG', 15, y, 25, 25);
+      let format = 'PNG';
+      if (logoData.startsWith('data:image/jpeg') || logoData.startsWith('data:image/jpg')) {
+        format = 'JPEG';
+      } else if (logoData.startsWith('data:image/webp')) {
+        format = 'WEBP';
+      }
+      doc.addImage(logoData, format, 15, y, 22, 22);
     } catch {
       // Ignorer si le logo est invalide
     }

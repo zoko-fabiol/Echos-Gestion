@@ -1,15 +1,16 @@
 import React, { useState, useMemo } from 'react';
 import { useCollection, useRhAppData } from '../hooks/useFirestore';
-import { DailyRecord, Quote } from '../types/database';
+import { DailyRecord, Quote, Expense, Income } from '../types/database';
 import { deleteDocument, setDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Users, Calendar, Coins, ArrowUpRight, BarChart3, 
-  TrendingUp, ShoppingBag, Eye, CalendarDays, Search,
-  Printer, Trash2
+  TrendingUp, TrendingDown, ArrowRightLeft, ShoppingBag, Eye, CalendarDays, Search,
+  Printer, Trash2, LayoutDashboard
 } from 'lucide-react';
 import { SITES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
+import { getItemYearAndMonth } from '../utils/exportHelpers';
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import {
   Chart as ChartJS,
@@ -51,6 +52,8 @@ export const DashboardRH: React.FC = () => {
   // Firestore Queries - Bilan & Commercial
   const dailyRecords = useCollection<DailyRecord>('dailyRecords');
   const quotes = useCollection<Quote>('quotes');
+  const expenses = useCollection<Expense>('expenses');
+  const incomes = useCollection<Income>('income');
 
   // Local States for Bilan/Sales section
   const [searchTerm, setSearchTerm] = useState('');
@@ -149,37 +152,54 @@ export const DashboardRH: React.FC = () => {
   // --- COMMERCE & STATS CALCULATIONS ---
   const stats = useMemo(() => {
     const filterByDate = (dateStr: string) => {
-      const d = new Date(dateStr);
-      const yearMatch = d.getFullYear() === selectedYear;
-      const monthMatch = selectedMonth === -1 ? true : d.getMonth() === selectedMonth;
+      const parsed = getItemYearAndMonth(dateStr);
+      if (!parsed) return false;
+      const yearMatch = parsed.year === selectedYear;
+      const monthMatch = selectedMonth === -1 ? true : parsed.month === selectedMonth;
       return yearMatch && monthMatch;
     };
 
     const periodSales = dailyRecords.filter(r => filterByDate(r.date));
     const periodDeliveries = quotes.filter(q => filterByDate(q.date));
+    const periodExpenses = expenses.filter(e => filterByDate(e.date));
+    const periodIncomes = incomes.filter(i => filterByDate(i.date));
 
-    const totalCA = periodSales.reduce((sum, r) => sum + r.total, 0);
-    const totalCost = periodSales.reduce((sum, r) => sum + r.totalCost, 0);
-    const totalMargin = totalCA - totalCost;
+    const totalSales = periodSales.reduce((sum, r) => sum + (r.total || 0), 0);
+    const totalInc = periodIncomes.reduce((sum, i) => sum + (i.amount || 0), 0);
+    const totalExp = periodExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+
+    const totalRentrees = totalSales + totalInc;
+    const soldeNet = totalRentrees - totalExp;
+
+    const totalCost = periodSales.reduce((sum, r) => sum + (r.totalCost || 0), 0);
+    const totalMargin = totalSales - totalCost;
     const salesCount = periodSales.length;
 
     const monthlyCA = Array(12).fill(0);
     dailyRecords
-      .filter(r => new Date(r.date).getFullYear() === selectedYear)
+      .filter(r => {
+        const parsed = getItemYearAndMonth(r.date);
+        return parsed ? parsed.year === selectedYear : false;
+      })
       .forEach(r => {
-        const m = new Date(r.date).getMonth();
-        monthlyCA[m] += r.total;
+        const parsed = getItemYearAndMonth(r.date);
+        if (parsed) {
+          monthlyCA[parsed.month] += r.total || 0;
+        }
       });
 
     return {
       periodSales,
       periodDeliveries,
-      totalCA,
+      totalCA: totalSales,
+      totalRentrees,
+      totalExpenses: totalExp,
+      soldeNet,
       totalMargin,
       salesCount,
       monthlyCA
     };
-  }, [dailyRecords, quotes, selectedYear, selectedMonth]);
+  }, [dailyRecords, quotes, expenses, incomes, selectedYear, selectedMonth]);
 
   const filteredSales = useMemo(() => {
     return stats.periodSales.filter(s => {
@@ -320,87 +340,183 @@ export const DashboardRH: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-fade-scale">
       
-      {/* 1. Statistics / KPI Section */}
-      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5">
-        
-        {/* KPI: Total Employees */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
-          <div>
-            <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Effectif Total</span>
-            <span className="text-2xl font-extrabold text-slate-800 dark:text-white font-sans block mt-1">{totalEmployees}</span>
-            <span className="text-xs text-emerald-500 font-medium mt-1 inline-flex items-center gap-0.5">
-              <ArrowUpRight className="w-3.5 h-3.5" />
-              {activeCount} Actifs
-            </span>
+      {/* 1. Global Period Filter Bar (Contrôle Temporel Global) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <div className="p-2 bg-emerald-50 dark:bg-emerald-950/20 text-brand rounded-xl">
+            <LayoutDashboard className="w-5 h-5 text-brand" />
           </div>
-          <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/20 text-brand rounded-2xl">
-            <Users className="w-6 h-6 text-brand" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-800 dark:text-white">Tableau de Bord Exécutif</h3>
+            <p className="text-4xs text-slate-400 font-medium">Vue consolidée RH, Ventes & Santé Financière</p>
           </div>
         </div>
 
-        {/* KPI: Attendance Rate */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
-          <div>
-            <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Présence Aujourd'hui</span>
-            <span className="text-2xl font-extrabold text-slate-800 dark:text-white font-sans block mt-1">{attendanceRateToday}%</span>
-            <span className="text-xs text-slate-400 font-medium mt-1 block">
-              {presentCount} / {activeCount} présents
-            </span>
-          </div>
-          <div className="p-3.5 bg-yellow-50 dark:bg-yellow-950/20 text-yellow-600 rounded-2xl">
-            <Calendar className="w-6 h-6" />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-3 py-1.5 rounded-xl shadow-sm">
+            <CalendarDays className="w-4 h-4 text-brand" />
+            <select
+              value={selectedMonth}
+              onChange={e => setSelectedMonth(Number(e.target.value))}
+              className="bg-transparent text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+            >
+              <option value={-1}>Toute l'année</option>
+              {MONTHS.map((m: string, idx: number) => <option key={idx} value={idx}>{m}</option>)}
+            </select>
+
+            <span className="text-slate-300 dark:text-slate-700">|</span>
+
+            <select
+              value={selectedYear}
+              onChange={e => setSelectedYear(Number(e.target.value))}
+              className="bg-transparent text-xs sm:text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+            >
+              {[2025, 2026, 2027].map((y: number) => <option key={y} value={y}>{y}</option>)}
+            </select>
           </div>
         </div>
-
-        {/* KPI: Turnover (Commercial Bilan) */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
-          <div>
-            <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Chiffre d'Affaires</span>
-            <span className="text-2xl font-extrabold text-slate-800 dark:text-white font-mono block mt-1">{stats.totalCA.toLocaleString()} F</span>
-            <span className="text-xs text-slate-400 font-medium mt-1 block">
-              Cumulé sur la période
-            </span>
-          </div>
-          <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 rounded-2xl">
-            <TrendingUp className="w-6 h-6" />
-          </div>
-        </div>
-
-        {/* KPI: Estimated Wages (RH) */}
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
-          <div>
-            <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Masse Salariale Estimée</span>
-            <span className="text-2xl font-extrabold text-brand font-mono block mt-1">{totalPayrollCost.toLocaleString()} F</span>
-            <span className="text-xs text-slate-400 font-medium mt-1 block">
-              Mois en cours RH
-            </span>
-          </div>
-          <div className="p-3.5 bg-red-50 dark:bg-red-950/20 text-red-500 rounded-2xl">
-            <Coins className="w-6 h-6" />
-          </div>
-        </div>
-
       </div>
 
-      {/* 2. Analytical Charts Grid */}
+      {/* 2. Activité Commerciale & Ressources Humaines (KPIs Synthèse) */}
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-2 px-1">
+          <Users className="w-4 h-4 text-brand" />
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Activité Opérationnelle & RH</h4>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+          {/* KPI: Chiffre d'Affaires POS */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Chiffre d'Affaires Ventes</span>
+              <span className="text-xl font-extrabold text-slate-800 dark:text-white font-mono block mt-1">{stats.totalCA.toLocaleString()} F</span>
+              <span className="text-xs text-emerald-600 font-semibold mt-1 inline-flex items-center gap-0.5">
+                +{stats.totalMargin.toLocaleString()} F marge
+              </span>
+            </div>
+            <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 rounded-2xl">
+              <ShoppingBag className="w-5 h-5" />
+            </div>
+          </div>
+
+          {/* KPI: Effectif Total */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Effectif Actif</span>
+              <span className="text-xl font-extrabold text-slate-800 dark:text-white font-sans block mt-1">{activeCount} employé(s)</span>
+              <span className="text-xs text-emerald-500 font-medium mt-1 inline-flex items-center gap-0.5">
+                <ArrowUpRight className="w-3.5 h-3.5" />
+                100% en poste
+              </span>
+            </div>
+            <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/20 text-brand rounded-2xl">
+              <Users className="w-5 h-5 text-brand" />
+            </div>
+          </div>
+
+          {/* KPI: Présence Aujourd'hui */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Présence Aujourd'hui</span>
+              <span className="text-xl font-extrabold text-slate-800 dark:text-white font-sans block mt-1">{attendanceRateToday}%</span>
+              <span className="text-xs text-slate-400 font-medium mt-1 block">
+                {presentCount} / {activeCount} présents
+              </span>
+            </div>
+            <div className="p-3.5 bg-yellow-50 dark:bg-yellow-950/20 text-yellow-600 rounded-2xl">
+              <Calendar className="w-5 h-5" />
+            </div>
+          </div>
+
+          {/* KPI: Masse Salariale */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Masse Salariale Estimée</span>
+              <span className="text-xl font-extrabold text-brand font-mono block mt-1">{totalPayrollCost.toLocaleString()} F</span>
+              <span className="text-xs text-slate-400 font-medium mt-1 block">
+                Mois en cours RH
+              </span>
+            </div>
+            <div className="p-3.5 bg-amber-50 dark:bg-amber-950/20 text-amber-600 rounded-2xl">
+              <Coins className="w-5 h-5" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 3. Finances & Solde Net (Bilan Financier & Rentabilité) */}
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-2 px-1">
+          <Coins className="w-4 h-4 text-brand" />
+          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Bilan Financier & Rentabilité</h4>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Total Rentrées</span>
+              <span className="text-2xl font-extrabold text-emerald-600 font-sans block">+{stats.totalRentrees.toLocaleString()} F</span>
+              <span className="text-4xs text-slate-400 font-medium mt-1 block">Ventes POS & Revenus annexes</span>
+            </div>
+            <div className="p-3.5 bg-emerald-500/10 text-emerald-600 rounded-2xl border border-emerald-500/20">
+              <TrendingUp className="w-6 h-6" />
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Total Dépenses</span>
+              <span className="text-2xl font-extrabold text-red-500 font-sans block">-{stats.totalExpenses.toLocaleString()} F</span>
+              <span className="text-4xs text-slate-400 font-medium mt-1 block">Charges, Achats & Salaires</span>
+            </div>
+            <div className="p-3.5 bg-red-500/10 text-red-600 rounded-2xl border border-red-500/20">
+              <TrendingDown className="w-6 h-6" />
+            </div>
+          </div>
+
+          <div className={`border p-5 rounded-2xl flex items-center justify-between shadow-sm ${
+            stats.soldeNet >= 0 
+              ? 'bg-brand/5 border-brand/20 text-brand dark:bg-emerald-950/20 dark:border-emerald-900/30 dark:text-emerald-400' 
+              : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950/20 dark:border-red-900/30'
+          }`}>
+            <div>
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Solde Net Exercice</span>
+              <span className="text-2xl font-extrabold font-sans block">
+                {stats.soldeNet >= 0 ? '+' : ''}{stats.soldeNet.toLocaleString()} F
+              </span>
+              <span className="text-4xs font-semibold opacity-75 mt-1 block">
+                {stats.soldeNet >= 0 ? 'Bénéfice net consolidé' : 'Déficit sur la période'}
+              </span>
+            </div>
+            <div className={`p-3.5 rounded-2xl border ${
+              stats.soldeNet >= 0 
+                ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600' 
+                : 'bg-red-500/10 border-red-500/20 text-red-600'
+            }`}>
+              <ArrowRightLeft className="w-6 h-6" />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* 4. Graphiques Analytiques */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        
-        {/* Line Chart: Monthly CA Progression (Bilan) */}
+        {/* Line Chart: Progression Mensuelle */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl xl:col-span-2 shadow-sm flex flex-col">
           <div className="flex items-center gap-2 mb-4">
             <BarChart3 className="w-5 h-5 text-brand" />
-            <h4 className="font-bold text-slate-800 dark:text-white text-sm">Évolution Mensuelle du C.A.</h4>
+            <h4 className="font-bold text-slate-800 dark:text-white text-sm">Évolution Mensuelle du C.A. ({selectedYear})</h4>
           </div>
           <div className="h-56 relative">
             <Line data={lineChartData} options={lineChartOptions} />
           </div>
         </div>
 
-        {/* Doughnut Chart: Contract Statut (RH) */}
+        {/* Doughnut Chart: Répartition des Contrats */}
         <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col justify-between">
           <div className="flex items-center gap-2 mb-4">
             <BarChart3 className="w-5 h-5 text-brand" />
-            <h4 className="font-bold text-slate-800 dark:text-white text-sm">Statut des Contrats</h4>
+            <h4 className="font-bold text-slate-800 dark:text-white text-sm">Répartition des Contrats RH</h4>
           </div>
           <div className="flex-1 min-h-[160px] flex items-center justify-center">
             {activeCount > 0 ? (
@@ -421,69 +537,46 @@ export const DashboardRH: React.FC = () => {
             )}
           </div>
         </div>
-
       </div>
 
-      {/* 3. Filtering & Search Toolbar for Sales List */}
+      {/* 5. Historique & Documents Commerciaux */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <CalendarDays className="w-4 h-4 text-brand" />
-            <select
-              value={selectedMonth}
-              onChange={e => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              <option value={-1}>Toute l'année</option>
-              {MONTHS.map((m: string, idx: number) => <option key={idx} value={idx}>{m}</option>)}
-            </select>
-
-            <select
-              value={selectedYear}
-              onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              {[2025, 2026, 2027].map((y: number) => <option key={y} value={y}>{y}</option>)}
-            </select>
-          </div>
-
-          <div className="relative max-w-xs w-48">
+        <div className="flex items-center gap-3">
+          <div className="relative max-w-xs w-64">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="Rechercher..."
+              placeholder="Rechercher une facture ou bon..."
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-9 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
+              className="form-input pl-9 py-2 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm w-full"
             />
           </div>
         </div>
 
-        {/* Sub-tab selection for transaction history */}
-        <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border dark:border-slate-800 max-w-xs self-stretch md:self-auto">
+        {/* Sub-tab selection */}
+        <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border dark:border-slate-800 self-stretch md:self-auto">
           <button 
             onClick={() => { setActiveTab('sales'); setSearchTerm(''); }}
-            className={`flex-1 py-1.5 px-4 text-xs font-bold rounded-lg transition-all ${
+            className={`py-1.5 px-4 text-xs font-bold rounded-lg transition-all cursor-pointer ${
               activeTab === 'sales' 
                 ? 'bg-white dark:bg-slate-800 text-brand shadow-sm' 
                 : 'text-slate-500 hover:bg-slate-200/40 dark:hover:bg-slate-800/40'
             }`}
           >
-            Factures POS
+            Factures POS ({filteredSales.length})
           </button>
           <button 
             onClick={() => { setActiveTab('deliveries'); setSearchTerm(''); }}
-            className={`flex-1 py-1.5 px-4 text-xs font-bold rounded-lg transition-all ${
+            className={`py-1.5 px-4 text-xs font-bold rounded-lg transition-all cursor-pointer ${
               activeTab === 'deliveries' 
                 ? 'bg-white dark:bg-slate-800 text-brand shadow-sm' 
                 : 'text-slate-500 hover:bg-slate-200/40 dark:hover:bg-slate-800/40'
             }`}
           >
-            Bons Livraisons
+            Bons Livraisons ({filteredDeliveries.length})
           </button>
         </div>
-
       </div>
 
       {/* 4. POS / Deliveries lists */}

@@ -25,10 +25,31 @@ export const formatMoney = (n: number): string =>
     .toString()
     .replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0')} F`;
 
+/** Extrait le premier prénom / nom de l'utilisateur connecté */
+export const getCurrentUserFirstName = (): string => {
+  try {
+    const raw = localStorage.getItem('stock_expert_user_session');
+    if (raw) {
+      const user = JSON.parse(raw);
+      const name = user.displayName || user.email?.split('@')[0] || '';
+      const firstName = name.trim().split(/[\s._-]+/)[0];
+      if (firstName) return removeAccents(firstName);
+    }
+  } catch {}
+  return 'Utilisateur';
+};
+
 /** Suffixe de date pour les noms de fichier */
 export const getDateSuffix = (): string => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/** Suffixe standard incluant la date et le premier nom de l'utilisateur: YYYY-MM-DD_Prenom */
+export const getExportFileSuffix = (): string => {
+  const dateStr = getDateSuffix();
+  const userStr = getCurrentUserFirstName();
+  return `${dateStr}_${userStr}`;
 };
 
 /** Noms des mois en français */
@@ -37,6 +58,8 @@ export const MONTHS_FR = [
   'Juillet', 'Aout', 'Septembre', 'Octobre', 'Novembre', 'Decembre',
 ];
 
+import defaultLogo from '../assets/company_logo.png';
+
 /**
  * Ajoute le bandeau en-tête RH (bande verte foncée + bande jaune + logo + titres).
  * Retourne startY = 68 (position Y pour le premier autoTable).
@@ -44,8 +67,8 @@ export const MONTHS_FR = [
 export const addPdfHeaderRH = (doc: any, title: string, logoSrc?: string | null): number => {
   const pageWidth = doc.internal.pageSize.width;
 
-  // Retrieve logo from localStorage if not passed
-  const activeLogo = logoSrc || localStorage.getItem('stock_expert_logo');
+  // Retrieve logo from parameter, localStorage, or fallback to default asset logo
+  const activeLogo = logoSrc || localStorage.getItem('stock_expert_logo') || defaultLogo;
 
   // Bande verte foncée (h=58mm)
   doc.setFillColor(...RH_GREEN);
@@ -66,7 +89,12 @@ export const addPdfHeaderRH = (doc: any, title: string, logoSrc?: string | null)
       } else if (activeLogo.startsWith('data:image/webp')) {
         format = 'WEBP';
       }
-      doc.addImage(activeLogo, format, 15, 6, 42, 42);
+      
+      // Cercle de fond blanc pour mettre en valeur le logo sur le bandeau vert
+      doc.setFillColor(255, 255, 255);
+      doc.circle(36, 27, 21, 'F');
+      
+      doc.addImage(activeLogo, format, 16, 7, 40, 40);
       textLeftOffset = 64; // Offset text to the right of the larger logo
     } catch (err) {
       console.warn('Failed to add logo to PDF:', err);

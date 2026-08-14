@@ -17,6 +17,7 @@ import {
   getFilterLabel,
   getFilterSuffix,
   getDateSuffix,
+  getExportFileSuffix,
   tableHeadStyles,
 } from './exportHelpers';
 
@@ -106,7 +107,7 @@ export const exportInventoryPDF = (
 
   addPDFFooter(doc);
   const typeSuffix = typeFilter === 'all' ? 'Tout' : typeFilter === 'finished' ? 'Produits-finis' : 'Matieres-premieres';
-  doc.save(`Inventaire_${typeSuffix}_${getDateSuffix()}.pdf`);
+  doc.save(`Inventaire_${typeSuffix}_${getExportFileSuffix()}.pdf`);
   showToast('Inventaire exporté en PDF avec succès !', 'success');
 };
 
@@ -171,7 +172,7 @@ export const exportHistoryPDF = (
   doc.text(`Total transactions : ${list.length}`, pageWidth / 2, finalY + 7);
 
   addPDFFooter(doc);
-  doc.save(`Historique_Ventes_${getFilterSuffix(filterValue)}_${getDateSuffix()}.pdf`);
+  doc.save(`Historique_Ventes_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.pdf`);
   showToast('Historique des ventes exporté en PDF !', 'success');
 };
 
@@ -253,7 +254,7 @@ export const exportExpensesPDF = (
   }
 
   addPDFFooter(doc);
-  doc.save(`Depenses_${getFilterSuffix(timeFilter)}_${paymentFilter}_${getDateSuffix()}.pdf`);
+  doc.save(`Depenses_${getFilterSuffix(timeFilter)}_${paymentFilter}_${getExportFileSuffix()}.pdf`);
   showToast('Dépenses exportées en PDF !', 'success');
 };
 
@@ -318,7 +319,7 @@ export const exportIncomeHistoryPDF = (
   doc.text(`TOTAL RENTRÉES : ${formatNum(total)} FCFA`, 20, finalY + 7);
 
   addPDFFooter(doc);
-  doc.save(`Rentrees_Argent_${getFilterSuffix(filterValue)}_${getDateSuffix()}.pdf`);
+  doc.save(`Rentrees_Argent_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.pdf`);
   showToast("Rentrées d'argent exportées en PDF !", 'success');
 };
 
@@ -360,7 +361,7 @@ export const exportClientsPDF = (clients: Client[]): void => {
   });
 
   addPDFFooter(doc);
-  doc.save(`Clients_${getDateSuffix()}.pdf`);
+  doc.save(`Clients_${getExportFileSuffix()}.pdf`);
   showToast('Liste des clients exportée en PDF !', 'success');
 };
 
@@ -369,9 +370,10 @@ export const exportClientsPDF = (clients: Client[]): void => {
 // ----------------------------------------------------------------
 export const exportProductionPDF = (
   productions: Production[],
-  filterValue: string = 'all'
+  filterValue: string = 'all',
+  targetYear?: number
 ): void => {
-  const list = filterByTime(productions, filterValue).sort(
+  const list = filterByTime(productions, filterValue, targetYear).sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
   );
 
@@ -439,7 +441,7 @@ export const exportProductionPDF = (
   doc.text(`Produit Final : ${totFinal} kg`, pageWidth / 2, finalY + 7);
 
   addPDFFooter(doc);
-  doc.save(`Production_${getFilterSuffix(filterValue)}_${getDateSuffix()}.pdf`);
+  doc.save(`Production_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.pdf`);
   showToast('Rapport de production exporté en PDF !', 'success');
 };
 
@@ -448,9 +450,10 @@ export const exportProductionPDF = (
 // ----------------------------------------------------------------
 export const exportRawMaterialPDF = (
   rawMaterials: RawMaterial[],
-  filterValue: string = 'all'
+  filterValue: string = 'all',
+  targetYear?: number
 ): void => {
-  const list = filterByTime(rawMaterials, filterValue).sort(
+  const list = filterByTime(rawMaterials, filterValue, targetYear).sort(
     (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
   );
 
@@ -533,7 +536,7 @@ export const exportRawMaterialPDF = (
   );
 
   addPDFFooter(doc);
-  doc.save(`Matieres_Premieres_${getFilterSuffix(filterValue)}_${getDateSuffix()}.pdf`);
+  doc.save(`Matieres_Premieres_${getFilterSuffix(filterValue)}_${getExportFileSuffix()}.pdf`);
   showToast('Rapport matières premières exporté en PDF !', 'success');
 };
 
@@ -657,7 +660,7 @@ export const exportDailyReportPDF = (data: DailyReportData): void => {
   }
 
   addPDFFooter(doc);
-  doc.save(`Rapport_${period}_${dateStr}.pdf`);
+  doc.save(`Rapport_${period}_${dateStr}_${getExportFileSuffix()}.pdf`);
   showToast('Rapport exporté en PDF avec succès !', 'success');
 };
 
@@ -781,6 +784,6 @@ export const generateInvoicePDF = (
   addPDFFooter(doc);
 
   const cleanPrefix = mode === 'quote' ? 'Devis' : mode === 'delivery' ? 'Bon_De_Livraison' : 'Facture';
-  doc.save(`${cleanPrefix}_${refCode}.pdf`);
+  doc.save(`${cleanPrefix}_${refCode}_${getExportFileSuffix()}.pdf`);
   showToast(`PDF ${cleanPrefix} téléchargé avec succès !`, 'success');
 };

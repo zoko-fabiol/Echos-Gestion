@@ -11,15 +11,23 @@ import {
 import { showToast } from '../components/ui/Toast';
 import { utils, writeFile } from 'xlsx';
 import jsPDF from 'jspdf';
-import 'jspdf-autotable';
 import { MONTHS } from '../config/constants';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
+import { useExports } from '../hooks/useExports';
+import { ExportButton } from '../components/ExportButton';
+import { logAction } from '../services/logService';
 
 
 export const ProductionPage: React.FC = () => {
   const { hasAccess } = useAuth();
   const [isBatchMode, toggleBatchMode] = useBatchMode();
+  const { 
+    exportProductionPDF, 
+    exportProductionXLSX, 
+    exportRawMaterialPDF, 
+    exportRawMaterialXLSX 
+  } = useExports();
 
   // Firestore Collections
   const productions = useCollection<Production>('productions');
@@ -145,6 +153,12 @@ export const ProductionPage: React.FC = () => {
 
     await setDocument('productions', payload.id, payload);
 
+    if (prodMode === 'edit') {
+      await logAction('update', 'production', `Production modifiée pour '${payload.productName}' : ${payload.rawQuantity} sacs consommés -> ${payload.finalQuantity} paquets finis (${payload.totalWeight} kg)`, payload.id);
+    } else {
+      await logAction('create', 'production', `Nouvelle production enregistrée pour '${payload.productName}' : ${payload.rawQuantity} sacs consommés -> ${payload.finalQuantity} paquets finis (${payload.totalWeight} kg)`, payload.id);
+    }
+
     if (prodMode === 'create' && isBatchMode) {
       showToast('Session de production enregistrée (Saisie à la chaîne).', 'success');
       setProdRawQty(0);
@@ -167,7 +181,9 @@ export const ProductionPage: React.FC = () => {
       return;
     }
     if (confirm('Supprimer cette session de production ?')) {
+      const p = productions.find(prod => prod.id === id);
       await deleteDocument('productions', id);
+      await logAction('delete', 'production', `Session de production pour '${p?.productName || ''}' (ID: ${id}) supprimée`, id);
       showToast('Session supprimée.', 'success');
     }
   };
@@ -233,6 +249,12 @@ export const ProductionPage: React.FC = () => {
 
     await setDocument('rawMaterials', payload.id, payload);
 
+    if (rawMode === 'edit') {
+      await logAction('update', 'production', `Log matière première modifié pour '${payload.productName}' : Arrivée = ${payload.arrivedQty} sacs, Sortie = ${payload.outQty} sacs, Stock net = ${payload.finalStock} sacs`, payload.id);
+    } else {
+      await logAction('create', 'production', `Nouveau log matière première enregistré pour '${payload.productName}' : Arrivée = ${payload.arrivedQty} sacs, Sortie = ${payload.outQty} sacs, Stock net = ${payload.finalStock} sacs`, payload.id);
+    }
+
     if (rawMode === 'create' && isBatchMode) {
       showToast('Entrée/Sortie matière enregistrée (Saisie à la chaîne).', 'success');
       setRawArrivedQty(0);
@@ -257,7 +279,9 @@ export const ProductionPage: React.FC = () => {
       return;
     }
     if (confirm('Supprimer cette ligne de matière première ?')) {
+      const rm = rawMaterials.find(r => r.id === id);
       await deleteDocument('rawMaterials', id);
+      await logAction('delete', 'production', `Log matière première '${rm?.productName || ''}' (ID: ${id}) supprimé`, id);
       showToast('Ligne supprimée.', 'success');
     }
   };
@@ -331,10 +355,24 @@ export const ProductionPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2">
-          <button onClick={exportExcel} className="btn-secondary py-2 text-sm">
-            <FileSpreadsheet className="w-4 h-4" />
-            Excel
-          </button>
+          <ExportButton
+            onPDF={() => {
+              const timeFilter = selectedMonth === -1 ? 'all' : `month-${selectedMonth}`;
+              if (activeTab === 'production') {
+                exportProductionPDF(timeFilter, selectedYear);
+              } else {
+                exportRawMaterialPDF(timeFilter, selectedYear);
+              }
+            }}
+            onXLSX={() => {
+              const timeFilter = selectedMonth === -1 ? 'all' : `month-${selectedMonth}`;
+              if (activeTab === 'production') {
+                exportProductionXLSX(timeFilter, selectedYear);
+              } else {
+                exportRawMaterialXLSX(timeFilter, selectedYear);
+              }
+            }}
+          />
           
           <button
             onClick={activeTab === 'production' ? openAddProd : openAddRaw}
