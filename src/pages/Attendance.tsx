@@ -3,6 +3,8 @@ import { useRhAppData } from '../hooks/useFirestore';
 import { RhEmployee, RhAppDataPayload } from '../types/database';
 import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
 import { 
   CalendarDays, Check, X, AlertTriangle, ChevronLeft, 
   ChevronRight, MapPin, Calendar, UserPlus, Plus, FileText, FileSpreadsheet
@@ -41,6 +43,18 @@ export const Attendance: React.FC = () => {
   const activeEmployees = useMemo(() => {
     return employees.filter(emp => emp.site === selectedSite && emp.statut !== 'renvoye');
   }, [employees, selectedSite]);
+
+  // Search Filter State for Employees
+  const [searchTerm, setSearchTerm] = useState('');
+
+  const displayedEmployees = useMemo(() => {
+    if (!searchTerm.trim()) return activeEmployees;
+    return activeEmployees.filter(emp => 
+      matchesSearch(`${emp.prenom} ${emp.nom}`, searchTerm) ||
+      matchesSearch(emp.type, searchTerm) ||
+      matchesSearch(emp.contact, searchTerm)
+    );
+  }, [activeEmployees, searchTerm]);
 
   // Adjust Mobile Selected Day if out of bounds
   useEffect(() => {
@@ -220,6 +234,15 @@ export const Attendance: React.FC = () => {
             </select>
           </div>
 
+          {/* Quick employee search */}
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Filtrer un employé..."
+            size="sm"
+            className="w-44 sm:w-56"
+          />
+
           <div className="flex items-center gap-2.5 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 select-none">
             <span>Afficher les dimanches</span>
             <button
@@ -377,14 +400,28 @@ export const Attendance: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody>
-                  {activeEmployees.map(emp => (
-                    <tr key={emp.id} className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/50 dark:hover:bg-slate-900/30">
-                      <td className="px-4 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-100 dark:border-slate-800 w-44 truncate">
-                        {emp.nom} {emp.prenom}
-                        <div className="text-4xs font-normal text-slate-400 mt-0.5 capitalize">
-                          {emp.type === 'permanent' ? 'Permanent' : 'Temporaire'}
-                        </div>
+                  {displayedEmployees.length === 0 ? (
+                    <tr>
+                      <td colSpan={daysInMonth + 1} className="py-8 text-center text-slate-400">
+                        <p className="text-sm font-semibold">Aucun employé trouvé pour « {searchTerm} »</p>
+                        <button
+                          type="button"
+                          onClick={() => setSearchTerm('')}
+                          className="mt-2 text-xs text-brand hover:underline font-bold"
+                        >
+                          Effacer le filtre
+                        </button>
                       </td>
+                    </tr>
+                  ) : (
+                    displayedEmployees.map(emp => (
+                      <tr key={emp.id} className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/50 dark:hover:bg-slate-900/30">
+                        <td className="px-4 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-100 dark:border-slate-800 w-44 truncate">
+                          {emp.nom} {emp.prenom}
+                          <div className="text-4xs font-normal text-slate-400 mt-0.5 capitalize">
+                            {emp.type === 'permanent' ? 'Permanent' : 'Temporaire'}
+                          </div>
+                        </td>
                       {Array.from({ length: daysInMonth }, (_, i) => {
                         const day = i + 1;
                         const isSunday = new Date(selectedYear, selectedMonth, day).getDay() === 0;
@@ -417,8 +454,9 @@ export const Attendance: React.FC = () => {
                         );
                       })}
                     </tr>
-                  ))}
-                </tbody>
+                  ))
+                )}
+              </tbody>
               </table>
             </div>
           </div>
@@ -459,16 +497,21 @@ export const Attendance: React.FC = () => {
 
             {/* List of Employees for selected day */}
             <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm p-3.5 flex flex-col gap-2">
-              {activeEmployees.map(emp => {
-                const isInactive = isBeforeStart(emp, selectedDayMobile) || isDismissed(emp, selectedDayMobile);
-                const status = resolveStatus(emp, selectedDayMobile);
-                const isSunday = new Date(selectedYear, selectedMonth, selectedDayMobile).getDay() === 0;
+              {displayedEmployees.length === 0 ? (
+                <div className="py-6 text-center text-slate-400 text-xs">
+                  Aucun employé correspondant
+                </div>
+              ) : (
+                displayedEmployees.map(emp => {
+                  const isInactive = isBeforeStart(emp, selectedDayMobile) || isDismissed(emp, selectedDayMobile);
+                  const status = resolveStatus(emp, selectedDayMobile);
+                  const isSunday = new Date(selectedYear, selectedMonth, selectedDayMobile).getDay() === 0;
 
-                return (
-                  <div 
-                    key={emp.id}
-                    className="flex items-center justify-between p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-950/40"
-                  >
+                  return (
+                    <div 
+                      key={emp.id}
+                      className="flex items-center justify-between p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-950/40"
+                    >
                     <div>
                       <h4 className="font-bold text-xs text-slate-800 dark:text-white">
                         {emp.nom} {emp.prenom}
@@ -495,7 +538,7 @@ export const Attendance: React.FC = () => {
                     </div>
                   </div>
                 );
-              })}
+              }))}
             </div>
           </div>
         </>

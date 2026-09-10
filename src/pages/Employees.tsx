@@ -4,9 +4,10 @@ import { RhEmployee, RhAppDataPayload } from '../types/database';
 import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
-  Plus, Edit2, Trash2, Search, Filter, 
+  Plus, Edit2, Trash2, Filter, 
   Upload, Save, X, Phone, MapPin, 
-  User, CreditCard, CalendarDays, Users, UserX, RotateCcw, UserMinus, UserCheck
+  User, CreditCard, CalendarDays, Users, UserX, RotateCcw, UserMinus, UserCheck,
+  ArrowUpDown, ArrowUp, ArrowDown
 } from 'lucide-react';
 import { SITES } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -17,6 +18,9 @@ import { ExportPersonnelModal } from '../components/ExportPersonnelModal';
 import { Modal } from '../components/ui/Modal';
 import { useBatchMode } from '../hooks/useBatchMode';
 import { logAction } from '../services/logService';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
+import { useSortableData } from '../hooks/useSortableData';
 
 
 // --- EMPLOYEES COMPONENT ---
@@ -247,16 +251,19 @@ export const Employees: React.FC = () => {
     if (activeSubTab === 'actifs' && isDismissed) return false;
     if (activeSubTab === 'licencies' && !isDismissed) return false;
 
-    const matchesSearch = 
-      `${emp.nom} ${emp.prenom}`.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      emp.contact.includes(searchTerm) ||
-      emp.site.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchSearch = 
+      matchesSearch(`${emp.nom} ${emp.prenom}`, searchTerm) ||
+      matchesSearch(emp.contact, searchTerm) ||
+      matchesSearch(emp.site, searchTerm) ||
+      matchesSearch(emp.type, searchTerm);
     
     const matchesSite = filterSite ? emp.site === filterSite : true;
     const matchesType = filterType === 'all' ? true : emp.type === filterType;
 
-    return matchesSearch && matchesSite && matchesType;
+    return matchSearch && matchesSite && matchesType;
   });
+
+  const { sortedItems: sortedEmployees, requestSort, sortConfig } = useSortableData(filteredEmployees, { key: 'nom', direction: 'asc' });
 
   // --- EXCEL FILE IMPORT ---
 
@@ -409,16 +416,12 @@ export const Employees: React.FC = () => {
         
         {/* Search & Filters */}
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
-          <div className="relative flex-1 max-w-xs min-w-[200px]">
-            <Search className="w-5 h-5 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher un employé..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-11 py-2 text-sm bg-white border-slate-200 shadow-sm"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Rechercher un employé..."
+            className="flex-1 max-w-xs min-w-[200px]"
+          />
 
           <div className="flex items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400" />
@@ -489,29 +492,68 @@ export const Employees: React.FC = () => {
       <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
         
         {/* DESKTOP TABLE */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full min-w-[700px]">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
+        <div className="hidden md:block overflow-x-auto max-h-[600px] overflow-y-auto">
+          <table className="w-full min-w-[700px] border-collapse">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
                 <th className="table-header text-center w-12">N°</th>
-                <th className="table-header">Nom Complet</th>
-                <th className="table-header text-center">Site</th>
-                <th className="table-header text-center">Type Contrat</th>
-                <th className="table-header text-right">Salaire Base / Taux</th>
-                <th className="table-header text-center">Statut</th>
-                <th className="table-header">Contact</th>
+                <th onClick={() => requestSort('nom')} className="table-header-sortable">
+                  <div className="flex items-center justify-between">
+                    <span>Nom Complet</span>
+                    {sortConfig?.key === 'nom' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('site')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Site</span>
+                    {sortConfig?.key === 'site' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('type')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Type Contrat</span>
+                    {sortConfig?.key === 'type' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('salaireBase')} className="table-header-sortable text-right">
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Salaire Base / Taux</span>
+                    {sortConfig?.key === 'salaireBase' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('statut')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Statut</span>
+                    {sortConfig?.key === 'statut' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('contact')} className="table-header-sortable">
+                  <div className="flex items-center justify-between">
+                    <span>Contact</span>
+                    {sortConfig?.key === 'contact' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
                 <th className="table-header text-center">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {filteredEmployees.length === 0 ? (
+              {sortedEmployees.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="px-4 py-8 text-center text-sm italic text-slate-400">
-                    Aucun employé trouvé.
+                  <td colSpan={8} className="px-4 py-12 text-center text-sm text-slate-400">
+                    <p className="font-semibold mb-1">Aucun employé trouvé.</p>
+                    {(searchTerm || filterSite || filterType !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => { setSearchTerm(''); setFilterSite(''); setFilterType('all'); }}
+                        className="text-xs text-brand hover:underline font-bold"
+                      >
+                        Réinitialiser tous les filtres
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
-                filteredEmployees.map((emp, index) => (
+                sortedEmployees.map((emp, index) => (
                   <tr key={emp.id} className="table-row">
                     <td className="table-cell text-center font-mono text-xs text-slate-400 font-extrabold">{index + 1}</td>
                     <td className="table-cell font-semibold text-slate-800 dark:text-slate-100">

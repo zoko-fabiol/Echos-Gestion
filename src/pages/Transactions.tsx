@@ -4,9 +4,10 @@ import { Expense, Income, Product, Supplier, Client, DailyRecord, Quote } from '
 import { setDocument, updateDocument, deleteDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
-  CreditCard, Search, Filter, Plus, Edit2, Trash2, 
+  CreditCard, Filter, Plus, Edit2, Trash2, 
   Save, TrendingUp, TrendingDown, ArrowRightLeft, 
-  Calendar, DollarSign, Eye, Printer
+  Calendar, DollarSign, Eye, Printer, AlertCircle,
+  CheckCircle2, Clock
 } from 'lucide-react';
 import { CATEGORIES_DEPENSES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -17,6 +18,8 @@ import { useBatchMode } from '../hooks/useBatchMode';
 import { logAction } from '../services/logService';
 import { exportDailyReportPDF } from '../utils/exportPDF';
 import { getItemYearAndMonth } from '../utils/exportHelpers';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
 
 // --- TRANSACTIONS COMPTABLES PAGE ---
 
@@ -52,6 +55,7 @@ export const Transactions: React.FC = () => {
   // Search & Filters
   const [searchTerm, setSearchTerm] = useState('');
   const [expenseCatFilter, setExpenseCatFilter] = useState('');
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<'all' | 'partial' | 'total'>('all');
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(-1); // -1 = All year
 
@@ -97,6 +101,17 @@ export const Transactions: React.FC = () => {
 
   // --- DERIVED METRICS ---
 
+  const getExpenseRemaining = (e: Expense): number => {
+    if (e.remainingAmount !== undefined && e.remainingAmount !== null && Number(e.remainingAmount) > 0) {
+      return Number(e.remainingAmount);
+    }
+    if (e.paymentType === 'partial') {
+      const paid = Number(e.paidAmount) || 0;
+      return Math.max(0, (Number(e.amount) || 0) - paid);
+    }
+    return 0;
+  };
+
   const metrics = useMemo(() => {
     // Filter strictly by selectedYear and selectedMonth
     const filterByDate = (dateStr: string) => {
@@ -117,13 +132,25 @@ export const Transactions: React.FC = () => {
 
     const totalRentrees = totalSales + totalInc;
 
+    // Calcul des dettes (restes à payer sur les dépenses)
+    const periodDettes = yearExpenses.reduce((sum, e) => sum + getExpenseRemaining(e), 0);
+    const periodUnpaidCount = yearExpenses.filter(e => getExpenseRemaining(e) > 0).length;
+
+    // Cumul de toutes les dettes globales (hors filtre de date)
+    const allTimeDettes = expenses.reduce((sum, e) => sum + getExpenseRemaining(e), 0);
+    const allTimeUnpaidCount = expenses.filter(e => getExpenseRemaining(e) > 0).length;
+
     return {
       expensesList: yearExpenses,
       incomesList: yearIncomes,
       salesList: yearSales,
       totalExpenses: totalExp,
       totalIncome: totalRentrees,
-      netProfit: totalRentrees - totalExp
+      netProfit: totalRentrees - totalExp,
+      totalDettes: periodDettes,
+      unpaidCount: periodUnpaidCount,
+      allTimeDettes,
+      allTimeUnpaidCount
     };
   }, [expenses, incomes, dailyRecords, selectedYear, selectedMonth]);
 
@@ -132,21 +159,28 @@ export const Transactions: React.FC = () => {
   const filteredExpenses = useMemo(() => {
     return metrics.expensesList.filter(e => {
       const matchSearch = 
-        e.description.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        e.category.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (e.supplier || '').toLowerCase().includes(searchTerm.toLowerCase());
+        matchesSearch(e.description, searchTerm) ||
+        matchesSearch(e.category, searchTerm) ||
+        matchesSearch(e.supplier, searchTerm);
       
       const matchCat = expenseCatFilter ? e.category === expenseCatFilter : true;
-      return matchSearch && matchCat;
+      
+      const debt = getExpenseRemaining(e);
+      const matchPayment = 
+        paymentStatusFilter === 'all' ? true :
+        paymentStatusFilter === 'partial' ? debt > 0 :
+        debt === 0;
+
+      return matchSearch && matchCat && matchPayment;
     });
-  }, [metrics.expensesList, searchTerm, expenseCatFilter]);
+  }, [metrics.expensesList, searchTerm, expenseCatFilter, paymentStatusFilter]);
 
   const filteredIncomes = useMemo(() => {
     return metrics.incomesList.filter(i => {
       return (
-        i.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        i.receivedBy.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        (i.source || '').toLowerCase().includes(searchTerm.toLowerCase())
+        matchesSearch(i.description, searchTerm) ||
+        matchesSearch(i.receivedBy, searchTerm) ||
+        matchesSearch(i.source, searchTerm)
       );
     });
   }, [metrics.incomesList, searchTerm]);
@@ -482,26 +516,52 @@ export const Transactions: React.FC = () => {
             </select>
           </div>
 
-          <div className="relative max-w-xs w-48">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-9 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Rechercher..."
+            size="sm"
+            className="w-48 sm:w-60"
+          />
 
           {activeTab === 'expense' && (
-            <select
-              value={expenseCatFilter}
-              onChange={e => setExpenseCatFilter(e.target.value)}
-              className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold focus:outline-none text-slate-700 dark:text-slate-200"
-            >
-              <option value="">Toutes catégories</option>
-              {dbExpenseCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
-            </select>
+            <>
+              <select
+                value={expenseCatFilter}
+                onChange={e => setExpenseCatFilter(e.target.value)}
+                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold focus:outline-none text-slate-700 dark:text-slate-200"
+              >
+                <option value="">Toutes catégories</option>
+                {dbExpenseCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              </select>
+
+              <div className="relative flex items-center">
+                <div className="absolute left-2.5 pointer-events-none">
+                  {paymentStatusFilter === 'partial' ? (
+                    <AlertCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                  ) : paymentStatusFilter === 'total' ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  ) : (
+                    <Filter className="w-3.5 h-3.5 text-slate-400" />
+                  )}
+                </div>
+                <select
+                  value={paymentStatusFilter}
+                  onChange={e => setPaymentStatusFilter(e.target.value as any)}
+                  className={`pl-8 pr-3 py-1.5 border rounded-xl text-xs font-semibold focus:outline-none transition-all cursor-pointer ${
+                    paymentStatusFilter === 'partial'
+                      ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300 font-bold'
+                      : paymentStatusFilter === 'total'
+                      ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300 font-bold'
+                      : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <option value="all">Tous règlements</option>
+                  <option value="partial">Dettes / Restes dus ({metrics.unpaidCount})</option>
+                  <option value="total">Payé totalement</option>
+                </select>
+              </div>
+            </>
           )}
         </div>
 
@@ -535,44 +595,83 @@ export const Transactions: React.FC = () => {
       </div>
 
       {/* 2. Solde Card Totals */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl flex items-center justify-between shadow-sm">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* Total Rentrées */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
           <div>
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Total Rentrées</span>
-            <span className="text-2xl font-extrabold text-emerald-600 font-sans block">+{metrics.totalIncome.toLocaleString()} F</span>
+            <span className="text-xl sm:text-2xl font-extrabold text-emerald-600 font-sans block">+{metrics.totalIncome.toLocaleString()} F</span>
           </div>
-          <div className="p-4 bg-emerald-500/10 text-emerald-600 rounded-2xl border border-emerald-500/20">
+          <div className="p-3.5 bg-emerald-500/10 text-emerald-600 rounded-2xl border border-emerald-500/20">
             <TrendingUp className="w-6 h-6" />
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl flex items-center justify-between shadow-sm">
+        {/* Total Dépenses */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
           <div>
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Total Dépenses</span>
-            <span className="text-2xl font-extrabold text-red-500 font-sans block">-{metrics.totalExpenses.toLocaleString()} F</span>
+            <span className="text-xl sm:text-2xl font-extrabold text-red-500 font-sans block">-{metrics.totalExpenses.toLocaleString()} F</span>
           </div>
-          <div className="p-4 bg-red-500/10 text-red-600 rounded-2xl border border-red-500/20">
+          <div className="p-3.5 bg-red-500/10 text-red-600 rounded-2xl border border-red-500/20">
             <TrendingDown className="w-6 h-6" />
           </div>
         </div>
 
-        <div className={`border p-6 rounded-2xl flex items-center justify-between shadow-sm ${
+        {/* Solde Net Exercice */}
+        <div className={`border p-5 rounded-2xl flex items-center justify-between shadow-sm ${
           metrics.netProfit >= 0 
             ? 'bg-brand/5 border-brand/20 text-brand dark:bg-emerald-950/20 dark:border-emerald-900/30 dark:text-emerald-400' 
             : 'bg-red-50 border-red-200 text-red-700 dark:bg-red-950/20 dark:border-red-900/30'
         }`}>
           <div>
             <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-1">Solde Net Exercice</span>
-            <span className="text-2xl font-extrabold font-sans block">
+            <span className="text-xl sm:text-2xl font-extrabold font-sans block">
               {metrics.netProfit >= 0 ? '+' : ''}{metrics.netProfit.toLocaleString()} F
             </span>
           </div>
-          <div className={`p-4 rounded-2xl border ${
+          <div className={`p-3.5 rounded-2xl border ${
             metrics.netProfit >= 0 
               ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-600' 
               : 'bg-red-500/10 border-red-500/20 text-red-600'
           }`}>
             <ArrowRightLeft className="w-6 h-6" />
+          </div>
+        </div>
+
+        {/* Total Dettes / Reste à Payer */}
+        <div 
+          onClick={() => {
+            setActiveTab('expense');
+            setPaymentStatusFilter(prev => prev === 'partial' ? 'all' : 'partial');
+          }}
+          className={`border p-5 rounded-2xl flex items-center justify-between shadow-sm cursor-pointer transition-all hover:scale-[1.01] ${
+            paymentStatusFilter === 'partial' && activeTab === 'expense'
+              ? 'bg-amber-500/10 border-amber-500 ring-2 ring-amber-500/20 dark:bg-amber-950/30 dark:border-amber-500'
+              : 'bg-white dark:bg-slate-900 border-slate-200/50 dark:border-slate-800/80 hover:border-amber-300 dark:hover:border-amber-800'
+          }`}
+          title="Cliquer pour filtrer les dépenses avec dettes / restes dus"
+        >
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider block">Total Dettes</span>
+              {metrics.unpaidCount > 0 && (
+                <span className="px-1.5 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-400 text-3xs font-black rounded-full">
+                  {metrics.unpaidCount} en cours
+                </span>
+              )}
+            </div>
+            <span className="text-xl sm:text-2xl font-extrabold text-amber-600 dark:text-amber-500 font-sans block">
+              {metrics.totalDettes > 0 ? `-${metrics.totalDettes.toLocaleString()} F` : '0 F'}
+            </span>
+            <span className="text-3xs text-slate-400 dark:text-slate-500 block mt-0.5">
+              {metrics.unpaidCount > 0 
+                ? `${metrics.unpaidCount} facture(s) avec solde dû • Filtrer →` 
+                : 'Aucune dette en attente'}
+            </span>
+          </div>
+          <div className="p-3.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 rounded-2xl border border-amber-500/20">
+            <AlertCircle className="w-6 h-6" />
           </div>
         </div>
       </div>
@@ -612,13 +711,29 @@ export const Transactions: React.FC = () => {
           </button>
         </div>
 
+        {/* Active Debt Filter Banner */}
+        {activeTab === 'expense' && paymentStatusFilter === 'partial' && (
+          <div className="px-6 py-2.5 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between text-xs text-amber-700 dark:text-amber-300 font-medium">
+            <span className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600" />
+              <span>Affichage filtré : <strong>Dépenses avec restes à payer ({filteredExpenses.length})</strong> • Cumul dû : <strong>{metrics.totalDettes.toLocaleString()} F</strong></span>
+            </span>
+            <button 
+              onClick={() => setPaymentStatusFilter('all')}
+              className="text-amber-800 dark:text-amber-200 underline font-bold hover:text-amber-900 cursor-pointer"
+            >
+              Afficher toutes les dépenses
+            </button>
+          </div>
+        )}
+
         {/* 4. Display Table / Cards */}
         {activeTab === 'expense' ? (
           /* EXPENSES TABLE */
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px]">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
+          <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
+            <table className="w-full min-w-[700px] border-collapse">
+              <thead className="sticky top-0 z-10">
+                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
                   <th className="table-header">Date</th>
                   <th className="table-header text-center">Catégorie</th>
                   <th className="table-header">Description</th>
@@ -631,7 +746,9 @@ export const Transactions: React.FC = () => {
                 {filteredExpenses.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="px-4 py-8 text-center text-sm italic text-slate-400">
-                      Aucune dépense enregistrée pour cette période.
+                      {paymentStatusFilter === 'partial'
+                        ? 'Aucune dette ou reste à payer enregistré sur cette période.'
+                        : 'Aucune dépense enregistrée pour cette période.'}
                     </td>
                   </tr>
                 ) : (
@@ -650,12 +767,14 @@ export const Transactions: React.FC = () => {
                       </td>
                       <td className="table-cell text-center">
                         {exp.paymentType === 'partial' ? (
-                          <span className="px-2 py-0.5 bg-amber-500/10 text-amber-600 text-3xs font-extrabold uppercase rounded-full">
-                            Reste: {exp.remainingAmount?.toLocaleString()} F
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-amber-500/10 text-amber-600 dark:text-amber-400 text-3xs font-extrabold uppercase rounded-full border border-amber-500/20">
+                            <Clock className="w-3 h-3 flex-shrink-0" />
+                            <span>Reste: {exp.remainingAmount?.toLocaleString()} F</span>
                           </span>
                         ) : (
-                          <span className="px-2 py-0.5 bg-emerald-500/10 text-emerald-600 text-3xs font-extrabold uppercase rounded-full">
-                            Payé Total
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-3xs font-extrabold uppercase rounded-full border border-emerald-500/20">
+                            <CheckCircle2 className="w-3 h-3 flex-shrink-0" />
+                            <span>Payé Total</span>
                           </span>
                         )}
                       </td>
@@ -695,10 +814,10 @@ export const Transactions: React.FC = () => {
           </div>
         ) : activeTab === 'income' ? (
           /* INCOME TABLE */
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[700px]">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
+          <div className="overflow-x-auto max-h-[600px] overflow-y-auto">
+            <table className="w-full min-w-[700px] border-collapse">
+              <thead className="sticky top-0 z-10">
+                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
                   <th className="table-header">Date</th>
                   <th className="table-header">Reçu par</th>
                   <th className="table-header">Source / Provenance</th>

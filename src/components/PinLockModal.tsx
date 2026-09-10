@@ -1,24 +1,54 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { Lock, Delete, Users } from 'lucide-react';
+import { Lock, Delete, Users, ShieldAlert } from 'lucide-react';
 import { showToast } from './ui/Toast';
 import { useLockBodyScroll } from '../hooks/useLockBodyScroll';
 import { AppLogo } from './AppLogo';
+import { triggerActivity } from '../services/activityIndicatorService';
+import { getRateLimitStatus } from '../services/securityService';
 
 export const PinLockModal: React.FC = () => {
-  const { isAppLocked, unlockApp, logout, savedProfiles, setShowAccountSelector } = useAuth();
+  const { isAppLocked, unlockApp, logout, savedProfiles, setShowAccountSelector, showAccountSelector, currentUser } = useAuth();
   useLockBodyScroll(isAppLocked);
 
   const [digits, setDigits] = useState<string[]>(['', '', '', '']);
   const [shake, setShake] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [lockoutRemaining, setLockoutRemaining] = useState<number>(0);
+
+  // Vérification de la limitation de taux (anti-brute-force) au chargement
+  useEffect(() => {
+    if (!isAppLocked) return;
+    const lockId = currentUser?.uid || 'app_pin_lock';
+    const status = getRateLimitStatus(lockId);
+    if (status.isLocked) {
+      setLockoutRemaining(status.remainingSeconds);
+    }
+  }, [currentUser?.uid, isAppLocked]);
+
+  // Décompte chaque seconde si un verrou temporaire est actif
+  useEffect(() => {
+    if (lockoutRemaining <= 0) return;
+    const timer = setInterval(() => {
+      setLockoutRemaining(prev => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [lockoutRemaining]);
 
 
   // Focus tracking/input handler from physical keyboard
   useEffect(() => {
-    if (!isAppLocked) return;
+    if (!isAppLocked || showAccountSelector || lockoutRemaining > 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (lockoutRemaining > 0) return;
+
       let num = '';
       if (e.key >= '0' && e.key <= '9') {
         num = e.key;
@@ -52,21 +82,34 @@ export const PinLockModal: React.FC = () => {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAppLocked]);
+  }, [isAppLocked, showAccountSelector, lockoutRemaining]);
 
   // Check PIN completion
   useEffect(() => {
-    if (digits.every(d => d !== '')) {
+    if (!loading && lockoutRemaining === 0 && digits.every(d => d !== '')) {
       const verify = async () => {
         setLoading(true);
         const pin = digits.join('');
+        const lockId = currentUser?.uid || 'app_pin_lock';
+
+        const rateStatus = getRateLimitStatus(lockId);
+        if (rateStatus.isLocked) {
+          setLockoutRemaining(rateStatus.remainingSeconds);
+          setLoading(false);
+          return;
+        }
+
         const success = await unlockApp(pin);
         if (success) {
-          showToast('Application déverrouillée !', 'success');
+          triggerActivity('login', 'Session déverrouillée');
           setDigits(['', '', '', '']);
+          setLockoutRemaining(0);
         } else {
           setShake(true);
-          showToast('Code PIN incorrect.', 'error');
+          const afterStatus = getRateLimitStatus(lockId);
+          if (afterStatus.isLocked) {
+            setLockoutRemaining(afterStatus.remainingSeconds);
+          }
           setTimeout(() => {
             setShake(false);
             setDigits(['', '', '', '']);
@@ -76,11 +119,12 @@ export const PinLockModal: React.FC = () => {
       };
       verify();
     }
-  }, [digits, unlockApp]);
+  }, [digits, unlockApp, loading, lockoutRemaining, currentUser?.uid]);
 
-  if (!isAppLocked) return null;
+  if (!isAppLocked || showAccountSelector) return null;
 
   const handleKeyPress = (num: number) => {
+    if (lockoutRemaining > 0 || loading) return;
     setDigits(prev => {
       const next = [...prev];
       const emptyIdx = next.findIndex(d => d === '');
@@ -103,32 +147,45 @@ export const PinLockModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-lg z-[9999] flex flex-col items-center justify-center p-4">
+    <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-lg z-[9999] flex flex-col items-center justify-center p-4 animate-fade-in">
       <div className={`w-full max-w-sm flex flex-col items-center text-center ${shake ? 'animate-shake' : ''}`}>
         
-        {/* Logo */}
-        <div className="mb-6">
-          <AppLogo size={80} fallback={
-            <div className="p-4 bg-brand/10 rounded-full border border-brand/20 text-brand animate-pulse">
-              <Lock className="w-8 h-8" />
-            </div>
-          } />
+        {/* User Identity Avatar & Information */}
+        <div className="mb-4 flex flex-col items-center">
+          <div className="w-16 h-16 rounded-full bg-emerald-500/15 border-2 border-emerald-500/30 flex items-center justify-center text-emerald-400 font-extrabold text-2xl mb-2 shadow-lg">
+            {currentUser?.displayName ? currentUser.displayName.charAt(0).toUpperCase() : <Lock className="w-7 h-7" />}
+          </div>
+          <h1 className="text-xl font-bold text-slate-100">
+            {currentUser?.displayName ? `Session de ${currentUser.displayName}` : 'Session verrouillée'}
+          </h1>
+          {currentUser?.email && (
+            <p className="text-xs text-slate-400 font-mono mt-0.5">{currentUser.email}</p>
+          )}
         </div>
 
-        <h1 className="text-2xl font-bold text-slate-100 mb-2">Session verrouillée</h1>
-        <p className="text-slate-400 text-sm mb-4">Veuillez saisir votre code PIN à 4 chiffres</p>
+        <p className="text-slate-400 text-xs mb-4">Saisissez le code PIN pour continuer</p>
 
-        {savedProfiles.length > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setShowAccountSelector(true);
-            }}
-            className="mb-6 inline-flex items-center space-x-1.5 text-xs font-semibold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-3.5 py-1.5 rounded-full border border-emerald-500/30 transition-all duration-150"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span>Changer de compte ({savedProfiles.length})</span>
-          </button>
+        <button
+          type="button"
+          onClick={() => {
+            setShowAccountSelector(true);
+          }}
+          className="mb-6 inline-flex items-center space-x-2 text-xs font-bold text-emerald-400 hover:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 px-4 py-2 rounded-full border border-emerald-500/30 transition-all duration-150 shadow-sm cursor-pointer hover:scale-105 active:scale-95"
+        >
+          <Users className="w-4 h-4" />
+          <span>
+            {savedProfiles.length > 1
+              ? `Ce n'est pas vous ? Changer de compte (${savedProfiles.length})`
+              : `Ce n'est pas vous ? Changer d'utilisateur`}
+          </span>
+        </button>
+
+        {/* Anti-Brute-Force Lockout Warning Banner */}
+        {lockoutRemaining > 0 && (
+          <div className="mb-6 flex items-center gap-2 px-4 py-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold animate-pulse">
+            <ShieldAlert className="w-4 h-4 text-rose-400 flex-shrink-0" />
+            <span>Trop de tentatives erronées. Patientez <strong>{lockoutRemaining}s</strong></span>
+          </div>
         )}
 
         {/* PIN Indicators */}
@@ -151,8 +208,8 @@ export const PinLockModal: React.FC = () => {
             <button
               key={num}
               onClick={() => handleKeyPress(num)}
-              disabled={loading}
-              className="w-16 h-16 rounded-full glass border border-slate-700/50 hover:bg-slate-800 text-slate-100 text-2xl font-semibold flex items-center justify-center transition-colors active:scale-95 duration-100"
+              disabled={loading || lockoutRemaining > 0}
+              className="w-16 h-16 rounded-full glass border border-slate-700/50 hover:bg-slate-800 text-slate-100 text-2xl font-semibold flex items-center justify-center transition-colors active:scale-95 duration-100 disabled:opacity-40 disabled:pointer-events-none"
             >
               {num}
             </button>
@@ -168,16 +225,16 @@ export const PinLockModal: React.FC = () => {
           
           <button
             onClick={() => handleKeyPress(0)}
-            disabled={loading}
-            className="w-16 h-16 rounded-full glass border border-slate-700/50 hover:bg-slate-800 text-slate-100 text-2xl font-semibold flex items-center justify-center transition-colors active:scale-95"
+            disabled={loading || lockoutRemaining > 0}
+            className="w-16 h-16 rounded-full glass border border-slate-700/50 hover:bg-slate-800 text-slate-100 text-2xl font-semibold flex items-center justify-center transition-colors active:scale-95 duration-100 disabled:opacity-40 disabled:pointer-events-none"
           >
             0
           </button>
           
           <button
             onClick={handleDelete}
-            disabled={loading}
-            className="w-16 h-16 rounded-full text-slate-400 hover:text-slate-300 flex items-center justify-center transition-colors active:scale-95"
+            disabled={loading || lockoutRemaining > 0}
+            className="w-16 h-16 rounded-full text-slate-400 hover:text-slate-300 flex items-center justify-center transition-colors active:scale-95 disabled:opacity-40 disabled:pointer-events-none"
           >
             <Delete className="w-6 h-6" />
           </button>

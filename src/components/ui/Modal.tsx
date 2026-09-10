@@ -5,9 +5,10 @@
 // contournant tout contexte overflow/transform du Layout.
 // ============================================================
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import ReactDOM from 'react-dom';
 import { X, Repeat } from 'lucide-react';
+import { useBatchMode } from '../../hooks/useBatchMode';
 
 interface ModalProps {
   /** Si true, la modale est visible */
@@ -49,9 +50,23 @@ export const Modal: React.FC<ModalProps> = ({
   icon,
   closeOnOverlay = true,
   showBatchToggle = false,
-  batchMode = false,
+  batchMode,
   onBatchModeChange,
 }) => {
+  const [globalBatchMode, toggleGlobalBatchMode] = useBatchMode();
+  const effectiveBatchMode = batchMode !== undefined ? batchMode : globalBatchMode;
+  const handleToggleBatch = () => {
+    const nextVal = !effectiveBatchMode;
+    if (onBatchModeChange) {
+      onBatchModeChange(nextVal);
+    } else {
+      toggleGlobalBatchMode(nextVal);
+    }
+  };
+
+  // Empêche la fermeture intempestive lors de la sélection de texte qui déborde sur l'overlay
+  const isMouseDownOnOverlay = useRef(false);
+
   // Bloquer le défilement du body lorsque la modale est ouverte
   useEffect(() => {
     if (!isOpen) return;
@@ -78,17 +93,44 @@ export const Modal: React.FC<ModalProps> = ({
     };
   }, [isOpen, onClose]);
 
+  const handleOverlayMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    isMouseDownOnOverlay.current = (e.target === e.currentTarget);
+  };
+
+  const handleOverlayClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!closeOnOverlay) return;
+
+    // Si le clic n'a pas débuté directement sur l'overlay (ex: sélection de texte ayant glissé hors de la modale)
+    if (!isMouseDownOnOverlay.current) return;
+    isMouseDownOnOverlay.current = false;
+
+    // Si du texte a été sélectionné, ne jamais fermer
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) {
+      return;
+    }
+
+    if (e.target === e.currentTarget) {
+      onClose();
+    }
+  };
+
   if (!isOpen) return null;
 
   return ReactDOM.createPortal(
     // Overlay – rendu directement dans <body>, jamais affecté par overflow parent
     <div
       className="fixed top-0 left-0 w-screen h-screen z-[9999] flex items-center justify-center p-2 sm:p-4 bg-slate-950/60 backdrop-blur-sm"
-      onClick={closeOnOverlay ? (e) => { if (e.target === e.currentTarget) onClose(); } : undefined}
+      onMouseDown={closeOnOverlay ? handleOverlayMouseDown : undefined}
+      onClick={closeOnOverlay ? handleOverlayClick : undefined}
     >
       {/* Boîte de dialogue */}
       <div
         className={`relative w-full ${sizeClasses[size]} bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl rounded-2xl flex flex-col max-h-[90vh] animate-fade-scale`}
+        onMouseDown={(e) => {
+          isMouseDownOnOverlay.current = false;
+          e.stopPropagation();
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header (fixe en haut) */}
@@ -103,24 +145,24 @@ export const Modal: React.FC<ModalProps> = ({
               )}
             </div>
             <div className="flex items-center gap-2">
-              {showBatchToggle && onBatchModeChange && (
+              {showBatchToggle && (
                 <button
                   type="button"
-                  onClick={() => onBatchModeChange(!batchMode)}
+                  onClick={handleToggleBatch}
                   title={
-                    batchMode
+                    effectiveBatchMode
                       ? 'Mode Saisie à la chaîne ACTIF : La modale reste ouverte après validation'
                       : 'Activer le Mode Saisie à la chaîne (saisies multiples à la suite)'
                   }
                   className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold transition-all duration-200 cursor-pointer ${
-                    batchMode
+                    effectiveBatchMode
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 shadow-sm'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-700 border border-transparent'
                   }`}
                 >
-                  <Repeat className={`w-3.5 h-3.5 ${batchMode ? 'text-emerald-500 animate-spin-slow' : ''}`} />
+                  <Repeat className={`w-3.5 h-3.5 ${effectiveBatchMode ? 'text-emerald-500 animate-spin-slow' : ''}`} />
                   <span className="hidden sm:inline">Saisie à la chaîne</span>
-                  <span className={`w-2 h-2 rounded-full ${batchMode ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+                  <span className={`w-2 h-2 rounded-full ${effectiveBatchMode ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
                 </button>
               )}
               <button

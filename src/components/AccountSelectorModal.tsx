@@ -1,15 +1,52 @@
 import React, { useState } from 'react';
 import { useAuth, SavedUserProfile } from '../context/AuthContext';
-import { User, Shield, KeyRound, Trash2, UserPlus, Lock, CheckCircle2, AlertCircle, ArrowLeft } from 'lucide-react';
+import { User, Shield, KeyRound, Trash2, UserPlus, Lock, CheckCircle2, AlertCircle, ArrowLeft, X } from 'lucide-react';
 import { AppLogo } from './AppLogo';
+import { getRateLimitStatus } from '../services/securityService';
 
 interface AccountSelectorModalProps {
   onAddNewAccount: () => void;
 }
 
 export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAddNewAccount }) => {
-  const { savedProfiles, switchAccount, removeSavedProfile } = useAuth();
+  const { savedProfiles, switchAccount, removeSavedProfile, setShowAccountSelector, isLoggedIn, currentUser } = useAuth();
   
+  // Ensure that if savedProfiles is empty but currentUser exists (or session exists), we display that account
+  const displayedProfiles = React.useMemo<SavedUserProfile[]>(() => {
+    if (savedProfiles && savedProfiles.length > 0) return savedProfiles;
+    if (currentUser && currentUser.uid) {
+      return [{
+        uid: currentUser.uid,
+        email: currentUser.email,
+        displayName: currentUser.displayName || currentUser.email.split('@')[0],
+        photoURL: currentUser.photoURL,
+        role: currentUser.role,
+        pinHash: currentUser.pinHash,
+        pinEnabled: currentUser.pinEnabled,
+        lastLoginAt: Date.now()
+      }];
+    }
+    try {
+      const sessionRaw = localStorage.getItem('stock_expert_user_session');
+      if (sessionRaw) {
+        const u = JSON.parse(sessionRaw);
+        if (u && u.uid && u.email) {
+          return [{
+            uid: u.uid,
+            email: u.email,
+            displayName: u.displayName || u.email.split('@')[0],
+            photoURL: u.photoURL,
+            role: u.role || 'user',
+            pinHash: u.pinHash,
+            pinEnabled: u.pinEnabled,
+            lastLoginAt: Date.now()
+          }];
+        }
+      }
+    } catch {}
+    return [];
+  }, [savedProfiles, currentUser]);
+
   const [selectedProfile, setSelectedProfile] = useState<SavedUserProfile | null>(null);
   const [pin, setPin] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -18,6 +55,11 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
   const handleSelectProfile = async (profile: SavedUserProfile) => {
     setError('');
     setPin('');
+    const status = getRateLimitStatus(profile.uid);
+    if (status.isLocked) {
+      setError(`Trop de tentatives erronées. Patientez ${status.remainingSeconds}s.`);
+    }
+
     if (profile.pinEnabled && profile.pinHash) {
       setSelectedProfile(profile);
     } else {
@@ -26,7 +68,11 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
       const res = await switchAccount(profile.uid);
       setLoading(false);
       if (!res.success) {
-        setError(res.error || 'Erreur lors du changement de compte.');
+        if (res.error?.toLowerCase().includes('pin')) {
+          setSelectedProfile(profile);
+        } else {
+          setError(res.error || 'Erreur lors du changement de compte.');
+        }
       }
     }
   };
@@ -34,6 +80,12 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
   const handlePinSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!selectedProfile || pin.length < 4) return;
+
+    const status = getRateLimitStatus(selectedProfile.uid);
+    if (status.isLocked) {
+      setError(`Trop de tentatives erronées. Patientez ${status.remainingSeconds}s.`);
+      return;
+    }
 
     setError('');
     setLoading(true);
@@ -47,6 +99,14 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
   };
 
   const handleKeyPress = (num: string) => {
+    if (selectedProfile) {
+      const status = getRateLimitStatus(selectedProfile.uid);
+      if (status.isLocked) {
+        setError(`Trop de tentatives erronées. Patientez ${status.remainingSeconds}s.`);
+        return;
+      }
+    }
+
     if (pin.length < 4) {
       const nextPin = pin + num;
       setPin(nextPin);
@@ -69,8 +129,6 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
 
   // Keyboard listener for physical keyboard typing
   React.useEffect(() => {
-    if (!selectedProfile) return;
-
     const handleKeyDown = (e: KeyboardEvent) => {
       let num = '';
       if (e.key >= '0' && e.key <= '9') {
@@ -80,25 +138,29 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
         if (n >= '0' && n <= '9') num = n;
       }
 
-      if (num) {
+      if (num && selectedProfile) {
         handleKeyPress(num);
-      } else if (e.key === 'Backspace') {
+      } else if (e.key === 'Backspace' && selectedProfile) {
         handleBackspace();
       } else if (e.key === 'Escape') {
-        setSelectedProfile(null);
-        setError('');
-        setPin('');
-      } else if (e.key === 'Delete' || e.key.toLowerCase() === 'c') {
+        if (selectedProfile) {
+          setSelectedProfile(null);
+          setError('');
+          setPin('');
+        } else if (isLoggedIn) {
+          setShowAccountSelector(false);
+        }
+      } else if ((e.key === 'Delete' || e.key.toLowerCase() === 'c') && selectedProfile) {
         setPin('');
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedProfile, pin]);
+  }, [selectedProfile, pin, isLoggedIn, setShowAccountSelector]);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-fade-in">
+    <div className="fixed inset-0 z-[10000] flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4 animate-fade-in">
       <div className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden flex flex-col text-slate-100">
         
         {/* Header */}
@@ -110,9 +172,21 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
               <p className="text-xs text-slate-400">Sélection du compte utilisateur</p>
             </div>
           </div>
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
-            {savedProfiles.length} / 5 comptes
-          </span>
+          <div className="flex items-center space-x-2">
+            <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+              {displayedProfiles.length} / 5 comptes
+            </span>
+            {isLoggedIn && (
+              <button
+                type="button"
+                onClick={() => setShowAccountSelector(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Content Body */}
@@ -209,7 +283,7 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
               </p>
 
               <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                {savedProfiles.map(profile => (
+                {displayedProfiles.map(profile => (
                   <div
                     key={profile.uid}
                     onClick={() => handleSelectProfile(profile)}
@@ -242,7 +316,7 @@ export const AccountSelectorModal: React.FC<AccountSelectorModalProps> = ({ onAd
                       {profile.pinEnabled ? (
                         <span className="flex items-center space-x-1 text-[11px] text-emerald-400 bg-emerald-500/10 px-2 py-1 rounded border border-emerald-500/20">
                           <KeyRound className="w-3 h-3" />
-                          <span>PIN requit</span>
+                          <span>PIN requis</span>
                         </span>
                       ) : (
                         <span className="text-[11px] text-slate-500">Accès direct</span>

@@ -13,6 +13,8 @@ import { showToast } from '../components/ui/Toast';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
 
 
 // --- SALAIRES PAGE COMPONENT ---
@@ -120,7 +122,7 @@ export const Salaires: React.FC = () => {
 
   const filteredPayroll = useMemo(() => {
     return payrollData.filter(p => 
-      `${p.emp.nom} ${p.emp.prenom}`.toLowerCase().includes(searchTerm.toLowerCase())
+      matchesSearch(`${p.emp.nom} ${p.emp.prenom}`, searchTerm)
     );
   }, [payrollData, searchTerm]);
 
@@ -213,16 +215,13 @@ export const Salaires: React.FC = () => {
             </select>
           </div>
 
-          <div className="relative max-w-xs w-48">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-9 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Rechercher un employé..."
+            size="sm"
+            className="w-48 sm:w-60"
+          />
         </div>
 
         <ExportButton
@@ -254,10 +253,10 @@ export const Salaires: React.FC = () => {
       <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
         
         {/* DESKTOP VIEW */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full min-w-[750px]">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
+        <div className="hidden md:block overflow-x-auto max-h-[600px] overflow-y-auto">
+          <table className="w-full min-w-[750px] border-collapse">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
                 <th className="table-header text-center w-12">N°</th>
                 <th className="table-header">Nom Complet</th>
                 <th className="table-header text-right">Salaire Base</th>

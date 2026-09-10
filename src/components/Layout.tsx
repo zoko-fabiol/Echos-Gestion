@@ -1,22 +1,36 @@
 import React, { useState } from 'react';
 import { useAuth, TabId } from '../context/AuthContext';
 import { useBackupScheduler } from '../hooks/useBackupScheduler';
+import { useCollection } from '../hooks/useFirestore';
+import { Product } from '../types/database';
 import { AppLogo } from './AppLogo';
+import { ActivityIndicator } from './ActivityIndicator';
 import { 
   LayoutDashboard, Users, CalendarDays, Coins, 
   LayoutGrid, ShoppingCart, Package, CreditCard, 
   Factory, BarChart3, ShieldAlert, Settings, 
   LogOut, Lock, Menu, X, MoreHorizontal, 
-  Wifi, WifiOff, RefreshCw, ChevronLeft, ChevronRight 
+  Wifi, WifiOff, RefreshCw, ChevronLeft, ChevronRight,
+  Search
 } from 'lucide-react';
 
 interface LayoutProps {
   children: React.ReactNode;
   activeTab: TabId;
   setActiveTab: (tab: TabId) => void;
+  onOpenSearch?: () => void;
+  cartCount?: number;
+  cartTotal?: number;
 }
 
-export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTab }) => {
+export const Layout: React.FC<LayoutProps> = ({ 
+  children, 
+  activeTab, 
+  setActiveTab,
+  onOpenSearch,
+  cartCount = 0,
+  cartTotal = 0,
+}) => {
   const { currentUser, logout, isOnline, hasAccess, setShowAccountSelector } = useAuth();
   
   // Initialize backup check hook
@@ -25,6 +39,12 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobilePlusOpen, setMobilePlusOpen] = useState(false);
+
+  // Monitor stock alerts for sidebar proactive badge
+  const products = useCollection<Product>('inventory');
+  const stockAlertCount = React.useMemo(() => {
+    return products.filter(p => Number(p.stock || 0) <= 5).length;
+  }, [products]);
 
   // Sync state (can listen to sync engine state in real app, we will mock it or tie to windows sync state)
   const [syncStatus, setSyncStatus] = useState<'idle' | 'syncing' | 'ok' | 'error'>('ok');
@@ -154,21 +174,37 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
                   {sectionItems.map(item => {
                     const Icon = item.icon;
                     const isActive = activeTab === item.id;
+                    const hasStockAlert = item.id === 'stock' && stockAlertCount > 0;
+
                     return (
                       <button
                         key={item.id}
                         onClick={() => handleTabChange(item.id)}
-                        title={sidebarCollapsed ? item.label : undefined}
-                        className={`group px-3 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-all duration-200 ${
+                        title={sidebarCollapsed ? (hasStockAlert ? `${item.label} (${stockAlertCount} alertes)` : item.label) : undefined}
+                        className={`group relative px-3 py-2.5 rounded-xl flex items-center gap-3 text-sm font-medium transition-all duration-200 ${
                           isActive 
                             ? 'bg-brand text-white shadow-md shadow-brand/10' 
                             : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
                         }`}
                       >
-                        <Icon className={`w-5 h-5 flex-shrink-0 transition-transform group-hover:scale-110 duration-200 ${
-                          isActive ? 'text-white' : 'text-slate-400 dark:text-slate-500'
-                        }`} />
-                        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                        <div className="relative">
+                          <Icon className={`w-5 h-5 flex-shrink-0 transition-transform group-hover:scale-110 duration-200 ${
+                            isActive ? 'text-white' : 'text-slate-400 dark:text-slate-500'
+                          }`} />
+                          {hasStockAlert && sidebarCollapsed && (
+                            <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900 animate-pulse" />
+                          )}
+                        </div>
+                        {!sidebarCollapsed && (
+                          <div className="flex-1 flex items-center justify-between min-w-0">
+                            <span className="truncate">{item.label}</span>
+                            {hasStockAlert && (
+                              <span className="px-1.5 py-0.5 text-3xs font-mono font-bold rounded-full bg-red-500 text-white shadow-2xs">
+                                {stockAlertCount}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </button>
                     );
                   })}
@@ -223,8 +259,8 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
       {/* ========================================================= */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* Top Header */}
-        <header className="h-14 sm:h-16 flex-shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800/80 px-3 sm:px-6 flex items-center justify-between z-25">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+        <header className="h-14 sm:h-16 flex-shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800/80 px-3 sm:px-6 flex items-center justify-between z-25 gap-2">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <AppLogo size={28} fallback={
               <span className="font-extrabold text-brand font-sans tracking-tight lg:hidden">E.G</span>
             } />
@@ -234,8 +270,41 @@ export const Layout: React.FC<LayoutProps> = ({ children, activeTab, setActiveTa
             </h1>
           </div>
 
-          {/* Network & Sync Status Header Panel */}
-          <div className="flex items-center gap-2 sm:gap-4 flex-shrink-0">
+          {/* Quick Actions in Header */}
+          <div className="flex items-center gap-2 sm:gap-3 flex-shrink-0">
+            {/* Quick Command Palette Search Trigger */}
+            {onOpenSearch && (
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                className="flex items-center gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-500 dark:text-slate-300 text-xs font-medium border border-slate-200/60 dark:border-slate-700/60 transition-all cursor-pointer shadow-2xs group"
+                title="Recherche universelle (Ctrl+K)"
+              >
+                <Search className="w-3.5 h-3.5 text-slate-400 group-hover:text-brand transition-colors" />
+                <span className="hidden md:inline">Rechercher...</span>
+                <kbd className="hidden sm:inline-block font-mono text-3xs px-1.5 py-0.5 rounded bg-white dark:bg-slate-900 text-slate-400 dark:text-slate-500 border border-slate-200 dark:border-slate-700">
+                  Ctrl+K
+                </kbd>
+              </button>
+            )}
+
+            {/* Quick Cart / POS Access Button */}
+            {cartCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('caisse')}
+                className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer"
+                title="Accéder au panier et finaliser la vente"
+              >
+                <ShoppingCart className="w-3.5 h-3.5" />
+                <span>Panier ({cartCount})</span>
+                <span className="hidden sm:inline font-mono opacity-90">• {cartTotal.toLocaleString()} F</span>
+              </button>
+            )}
+
+            {/* Voyant d'activité temps-réel (Son & Lumière) */}
+            <ActivityIndicator />
+
             {/* Connection & Offline Cache State Pill */}
             <div className={`flex items-center gap-1.5 px-2.5 sm:px-3.5 py-1 rounded-full border text-2xs font-semibold ${
               isOnline 

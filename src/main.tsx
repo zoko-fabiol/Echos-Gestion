@@ -13,7 +13,7 @@ registerSW({
     console.info('[PWA] Nouvelle version disponible — mise à jour silencieuse en cours...');
   },
   onOfflineReady() {
-    console.info('[PWA] Application prête pour le mode hors-ligne ✅');
+    console.info('[PWA] Application prête pour le mode hors-ligne.');
   },
   onRegistered(r) {
     console.info('[PWA] Service Worker enregistré:', r);

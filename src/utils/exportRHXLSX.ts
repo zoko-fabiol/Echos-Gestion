@@ -119,7 +119,7 @@ const buildStyledSheet = (title: string, subtitle: string, cols: ColDef[], style
   const companyName = getCompanyName();
 
   // Bandeau entreprise (ligne 0)
-  ws[utils.encode_cell({ r, c: 0 })] = { v: `🏢  ${companyName}`, t: 's', s: companyBannerStyle() };
+  ws[utils.encode_cell({ r, c: 0 })] = { v: companyName.toUpperCase(), t: 's', s: companyBannerStyle() };
   for (let c = 1; c < nCols; c++) ws[utils.encode_cell({ r, c })] = { v: '', t: 's', s: companyBannerStyle() };
   r++;
 

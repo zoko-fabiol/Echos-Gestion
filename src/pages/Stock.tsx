@@ -4,9 +4,9 @@ import { Product } from '../types/database';
 import { setDocument, deleteDocument, updateDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
-  Package, Search, Filter, Plus, Edit2, Trash2, 
+  Package, Filter, Plus, Edit2, Trash2, 
   Save, X, DollarSign, ListOrdered, AlertTriangle, 
-  Upload
+  Upload, ArrowUpDown, ArrowUp, ArrowDown
 } from 'lucide-react';
 import { CATEGORIES_PRODUITS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -16,6 +16,9 @@ import { ExportButton } from '../components/ExportButton';
 import { Modal } from '../components/ui/Modal';
 import { logAction } from '../services/logService';
 import { useBatchMode } from '../hooks/useBatchMode';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
+import { useSortableData } from '../hooks/useSortableData';
 // --- INVENTORY STOCK PAGE ---
 
 
@@ -80,9 +83,9 @@ export const Stock: React.FC = () => {
 
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
-      const matchesSearch = 
-        p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.category.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchSearch = 
+        matchesSearch(p.name, searchTerm) ||
+        matchesSearch(p.category, searchTerm);
       
       const matchesCategory = categoryFilter ? p.category === categoryFilter : true;
       
@@ -100,9 +103,11 @@ export const Stock: React.FC = () => {
         matchesType = p.type === typeFilter;
       }
 
-      return matchesSearch && matchesCategory && matchesType;
+      return matchSearch && matchesCategory && matchesType;
     });
   }, [products, searchTerm, categoryFilter, typeFilter]);
+
+  const { sortedItems: sortedProducts, requestSort, sortConfig } = useSortableData(filteredProducts, { key: 'name', direction: 'asc' });
 
   // --- CRUD ACTIONS ---
 
@@ -317,16 +322,12 @@ export const Stock: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         
         <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
-          <div className="relative flex-1 max-w-xs min-w-[180px]">
-            <Search className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher un produit..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-10 py-2 text-sm bg-white border-slate-200 shadow-sm"
-            />
-          </div>
+          <SearchInput
+            value={searchTerm}
+            onChange={setSearchTerm}
+            placeholder="Rechercher un produit..."
+            className="flex-1 max-w-xs min-w-[180px]"
+          />
 
           <div className="flex flex-wrap items-center gap-2">
             <Filter className="w-4 h-4 text-slate-400 flex-shrink-0" />
@@ -419,28 +420,67 @@ export const Stock: React.FC = () => {
       <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
         
         {/* DESKTOP VIEW */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full min-w-[700px]">
-            <thead>
-              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
-                <th className="table-header">Nom Produit</th>
-                <th className="table-header text-center">Catégorie</th>
-                <th className="table-header text-center">Type</th>
-                <th className="table-header text-center">Stock</th>
-                <th className="table-header text-right">Prix Achat</th>
-                <th className="table-header text-right">Prix Vente</th>
+        <div className="hidden md:block overflow-x-auto max-h-[600px] overflow-y-auto">
+          <table className="w-full min-w-[700px] border-collapse">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 shadow-2xs">
+                <th onClick={() => requestSort('name')} className="table-header-sortable">
+                  <div className="flex items-center justify-between">
+                    <span>Nom Produit</span>
+                    {sortConfig?.key === 'name' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('category')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Catégorie</span>
+                    {sortConfig?.key === 'category' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('type')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Type</span>
+                    {sortConfig?.key === 'type' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('stock')} className="table-header-sortable text-center">
+                  <div className="flex items-center justify-center gap-1">
+                    <span>Stock</span>
+                    {sortConfig?.key === 'stock' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('purchasePrice')} className="table-header-sortable text-right">
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Prix Achat</span>
+                    {sortConfig?.key === 'purchasePrice' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
+                <th onClick={() => requestSort('salePrice')} className="table-header-sortable text-right">
+                  <div className="flex items-center justify-end gap-1">
+                    <span>Prix Vente</span>
+                    {sortConfig?.key === 'salePrice' ? (sortConfig.direction === 'asc' ? <ArrowUp className="w-3 h-3 text-brand" /> : <ArrowDown className="w-3 h-3 text-brand" />) : <ArrowUpDown className="w-3 h-3 text-slate-300 opacity-60" />}
+                  </div>
+                </th>
                 <th className="table-header text-center">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {filteredProducts.length === 0 ? (
+              {sortedProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-8 text-center text-sm italic text-slate-400">
-                    Aucun produit dans le stock.
+                  <td colSpan={7} className="px-4 py-12 text-center text-sm text-slate-400">
+                    <p className="font-semibold mb-1">Aucun produit ne correspond aux filtres.</p>
+                    {(searchTerm || categoryFilter || typeFilter !== 'all') && (
+                      <button
+                        type="button"
+                        onClick={() => { setSearchTerm(''); setCategoryFilter(''); setTypeFilter('all'); }}
+                        className="text-xs text-brand hover:underline font-bold"
+                      >
+                        Réinitialiser tous les filtres
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
-                filteredProducts.sort((a,b) => a.name.localeCompare(b.name)).map(p => {
+                sortedProducts.map(p => {
                   const isRaw = p.type === 'raw';
                   const isLow = p.stock <= 5;
 

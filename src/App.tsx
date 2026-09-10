@@ -30,8 +30,8 @@ import { ProductionPage } from './pages/Production';
 import { Comptes } from './pages/Comptes';
 import { SettingsPage } from './pages/Settings';
 import { AICopilotChat } from './components/AICopilotChat';
+import { CommandPalette } from './components/CommandPalette';
 import PWAInstallPrompt from './components/PWAInstallPrompt';
-
 
 import { App as CapApp } from '@capacitor/app';
 
@@ -43,6 +43,23 @@ const AppContent: React.FC = () => {
   const [forceLoginView, setForceLoginView] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [cart, setCart] = useState<(Product & { qty: number })[]>([]);
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+
+  // Global keyboard shortcut for Command Palette (Ctrl+K or Cmd+K)
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowCommandPalette(prev => !prev);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  const cartCount = cart.reduce((sum, item) => sum + (item.qty || 0), 0);
+  const cartTotal = cart.reduce((sum, item) => sum + ((item.salePrice || 0) * (item.qty || 0)), 0);
+
   const { 
     exportAttendancePDF, exportAttendanceXLSX,
     exportPersonnelPDF, exportPersonnelXLSX,
@@ -447,29 +464,41 @@ const AppContent: React.FC = () => {
 
   const renderActivePage = () => {
     switch (activeTab) {
-      case 'dashboard': return <DashboardRH />;
+      case 'dashboard': return <DashboardRH onNavigateToTransactions={() => setActiveTab('transactions')} />;
       case 'employes': return <Employees />;
       case 'pointage': return <Attendance />;
       case 'salaires': return <Salaires />;
-      case 'catalogue': return <Catalogue cart={cart} addToCart={addToCart} />;
+      case 'catalogue': return <Catalogue cart={cart} addToCart={addToCart} onNavigateToCaisse={() => setActiveTab('caisse')} />;
       case 'caisse': return <Caisse cart={cart} setCart={setCart} updateCartQty={updateCartQty} removeCartItem={removeCartItem} />;
       case 'stock': return <Stock />;
       case 'transactions': return <Transactions />;
       case 'production': return <ProductionPage />;
       case 'comptes': return <Comptes />;
       case 'settings': return <SettingsPage />;
-      default: return <DashboardRH />;
+      default: return <DashboardRH onNavigateToTransactions={() => setActiveTab('transactions')} />;
     }
   };
 
   return (
-    <Layout activeTab={activeTab} setActiveTab={setActiveTab}>
+    <Layout 
+      activeTab={activeTab} 
+      setActiveTab={setActiveTab}
+      onOpenSearch={() => setShowCommandPalette(true)}
+      cartCount={cartCount}
+      cartTotal={cartTotal}
+    >
       {renderActivePage()}
       
       {/* Absolute Overlays */}
       {showAccountSelector && (
         <AccountSelectorModal onAddNewAccount={() => { setShowAccountSelector(false); logout(); }} />
       )}
+      <CommandPalette
+        isOpen={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        onNavigate={setActiveTab}
+        onAddToCart={addToCart}
+      />
       <AICopilotChat />
       <PinLockModal />
       <PinVerifyModal />

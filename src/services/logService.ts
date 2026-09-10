@@ -1,5 +1,6 @@
 import { setDocument } from './firestoreService';
 import { auth } from '../config/firebase';
+import { triggerActivity } from './activityIndicatorService';
 
 export type LogActionType = 
   | 'create' 
@@ -22,6 +23,13 @@ export async function logAction(
   details: string,
   targetId?: string | number
 ) {
+  // Déclencheur son et voyant visuel en temps réel sur la barre supérieure
+  if (action === 'create' || action === 'update' || action === 'delete' || action === 'login') {
+    // Nettoyer les détails pour l'affichage concis du voyant
+    const concise = details.replace(/\(ID:.*?\)/g, '').replace(/ID:\s*\w+/g, '').trim();
+    triggerActivity(action, concise);
+  }
+
   try {
     const user = auth.currentUser;
     // Si l'utilisateur est hors-ligne / session restaurée localement

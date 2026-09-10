@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Bot, X, Send, Sparkles, Mic, MicOff, Volume2, VolumeX, Paperclip, FileText, FileSpreadsheet } from 'lucide-react';
+import { Bot, X, Send, Sparkles, Mic, MicOff, Volume2, VolumeX, Paperclip, FileText, FileSpreadsheet, AlertCircle } from 'lucide-react';
 import { askMistral, getMistralTTSAudio } from '../services/mistralService';
 import { useAuth } from '../context/AuthContext';
 import { AppLogo } from './AppLogo';
@@ -362,7 +362,7 @@ export const AICopilotChat: React.FC = () => {
       
       speak(reply.content);
     } catch (err: any) {
-      const errorMsg = `⚠️ Une erreur est survenue : ${err.message || 'Impossible de contacter l\'assistant.'}`;
+      const errorMsg = `Une erreur est survenue : ${err.message || 'Impossible de contacter l\'assistant.'}`;
       setMessages(prev => [
         ...prev,
         { role: 'assistant', content: errorMsg, timestamp: new Date() }
@@ -519,7 +519,16 @@ export const AICopilotChat: React.FC = () => {
                       </div>
                     )}
                     
-                    <p className="leading-relaxed whitespace-pre-wrap break-words overflow-wrap-anywhere text-xs sm:text-sm">{isAssistant ? cleanMarkdown(msg.content) : msg.content}</p>
+                    <p className="leading-relaxed whitespace-pre-wrap break-words overflow-wrap-anywhere text-xs sm:text-sm">
+                      {isAssistant && msg.content.startsWith('Une erreur est survenue') ? (
+                        <span className="flex items-start gap-1.5 text-rose-600 dark:text-rose-400 font-medium">
+                          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                          <span>{cleanMarkdown(msg.content)}</span>
+                        </span>
+                      ) : (
+                        isAssistant ? cleanMarkdown(msg.content) : msg.content
+                      )}
+                    </p>
 
                     {/* Interactive download card for generated PDFs or Excel sheets */}
                     {msg.downloadInfo && (

@@ -1,12 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { useCollection, useRhAppData } from '../hooks/useFirestore';
 import { DailyRecord, Quote, Expense, Income } from '../types/database';
-import { deleteDocument, setDocument } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { 
   Users, Calendar, Coins, ArrowUpRight, BarChart3, 
   TrendingUp, TrendingDown, ArrowRightLeft, ShoppingBag, Eye, CalendarDays, Search,
-  Printer, Trash2, LayoutDashboard
+  Printer, Trash2, LayoutDashboard, Receipt, Clock, AlertCircle, CheckCircle2,
+  ArrowDownRight, ArrowRight, Wallet, Layers, CreditCard
 } from 'lucide-react';
 import { SITES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -24,8 +24,6 @@ import {
   Legend,
   ArcElement
 } from 'chart.js';
-import { useExports } from '../hooks/useExports';
-import { InvoicePreviewModal, InvoiceData } from '../components/modals/InvoicePreviewModal';
 
 ChartJS.register(
   CategoryScale,
@@ -39,9 +37,12 @@ ChartJS.register(
   Legend
 );
 
-export const DashboardRH: React.FC = () => {
+interface DashboardRHProps {
+  onNavigateToTransactions?: () => void;
+}
+
+export const DashboardRH: React.FC<DashboardRHProps> = ({ onNavigateToTransactions }) => {
   const { hasAccess } = useAuth();
-  const { generateInvoicePDF } = useExports();
 
   // Firestore Queries - RH
   const rhData = useRhAppData();
@@ -55,15 +56,17 @@ export const DashboardRH: React.FC = () => {
   const expenses = useCollection<Expense>('expenses');
   const incomes = useCollection<Income>('income');
 
-  // Local States for Bilan/Sales section
-  const [searchTerm, setSearchTerm] = useState('');
+  // Local States for Period Filter
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [selectedMonth, setSelectedMonth] = useState<number>(-1);
-  const [activeTab, setActiveTab] = useState<'sales' | 'deliveries'>('sales');
-  
-  // Print Preview Dialog States
-  const [selectedRecord, setSelectedRecord] = useState<DailyRecord | Quote | null>(null);
-  const [previewType, setPreviewType] = useState<'sale' | 'delivery'>('sale');
+
+  const handleNavigateToTransactions = () => {
+    if (onNavigateToTransactions) {
+      onNavigateToTransactions();
+    } else {
+      window.dispatchEvent(new CustomEvent('ai-action', { detail: { action: 'navigateToTab', args: { tabId: 'transactions' } } }));
+    }
+  };
 
   // --- RH METRICS & CALCULATIONS ---
   const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
@@ -201,84 +204,262 @@ export const DashboardRH: React.FC = () => {
     };
   }, [dailyRecords, quotes, expenses, incomes, selectedYear, selectedMonth]);
 
-  const filteredSales = useMemo(() => {
-    return stats.periodSales.filter(s => {
-      return (
-        s.id.toString().includes(searchTerm) ||
-        (s.items || []).some(item => item.name.toLowerCase().includes(searchTerm.toLowerCase()))
-      );
+  // Helper to calculate unpaid remaining debt on expenses
+  const getExpenseRemaining = (e: Expense): number => {
+    if (e.remainingAmount !== undefined && e.remainingAmount !== null && Number(e.remainingAmount) > 0) {
+      return Number(e.remainingAmount);
+    }
+    if (e.paymentType === 'partial') {
+      const paid = Number(e.paidAmount) || 0;
+      return Math.max(0, (Number(e.amount) || 0) - paid);
+    }
+    return 0;
+  };
+
+  // --- STATISTIQUES AVANCÉES DES TRANSACTIONS ---
+  const transactionsStats = useMemo(() => {
+    const filterByDate = (dateStr: string) => {
+      const parsed = getItemYearAndMonth(dateStr);
+      if (!parsed) return false;
+      const yearMatch = parsed.year === selectedYear;
+      const monthMatch = selectedMonth === -1 ? true : parsed.month === selectedMonth;
+      return yearMatch && monthMatch;
+    };
+
+    const periodSales = dailyRecords.filter(r => filterByDate(r.date));
+    const periodExpenses = expenses.filter(e => filterByDate(e.date));
+    const periodIncomes = incomes.filter(i => filterByDate(i.date));
+
+    const totalSales = periodSales.reduce((sum, r) => sum + (r.total || 0), 0);
+    const totalExpenses = periodExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
+    const totalIncomes = periodIncomes.reduce((sum, i) => sum + (i.amount || 0), 0);
+    const totalRentrees = totalSales + totalIncomes;
+    const soldeNet = totalRentrees - totalExpenses;
+
+    const totalUnitsSold = periodSales.reduce((sum, s) => sum + (s.items || []).reduce((q, i) => q + i.qty, 0), 0);
+    const avgSale = periodSales.length > 0 ? Math.round(totalSales / periodSales.length) : 0;
+    const avgExpense = periodExpenses.length > 0 ? Math.round(totalExpenses / periodExpenses.length) : 0;
+
+    const totalDebts = periodExpenses.reduce((sum, e) => sum + getExpenseRemaining(e), 0);
+    const unpaidCount = periodExpenses.filter(e => getExpenseRemaining(e) > 0).length;
+    const paidFullCount = periodExpenses.filter(e => getExpenseRemaining(e) === 0).length;
+    const settlementRate = periodExpenses.length > 0 ? Math.round((paidFullCount / periodExpenses.length) * 100) : 100;
+
+    // Categories Breakdown
+    const catMap = new Map<string, number>();
+    periodExpenses.forEach(e => {
+      const cat = e.category?.trim() || 'Autres charges';
+      catMap.set(cat, (catMap.get(cat) || 0) + (Number(e.amount) || 0));
     });
-  }, [stats.periodSales, searchTerm]);
 
-  const filteredDeliveries = useMemo(() => {
-    return stats.periodDeliveries.filter(q => {
-      return (
-        q.clientName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        q.id.toString().includes(searchTerm) ||
-        (q.items || []).some(item => item.name.toLowerCase().includes(searchTerm.toLowerCase()))
-      );
+    const categoryBreakdown = Array.from(catMap.entries())
+      .map(([name, amount]) => ({
+        name,
+        amount,
+        percentage: totalExpenses > 0 ? Math.round((amount / totalExpenses) * 100) : 0
+      }))
+      .sort((a, b) => b.amount - a.amount);
+
+    // Mixed Recent Transactions List
+    type TxItem = {
+      id: string;
+      type: 'sale' | 'expense' | 'income';
+      title: string;
+      subtitle: string;
+      date: string;
+      amount: number;
+      debt?: number;
+      timestamp: number;
+    };
+
+    const recentList: TxItem[] = [];
+
+    periodSales.forEach(s => {
+      const ts = new Date(s.date).getTime() || 0;
+      recentList.push({
+        id: `sale-${s.id}`,
+        type: 'sale',
+        title: `Vente POS FAC-${s.id.toString().slice(-6)}`,
+        subtitle: `${(s.items || []).length} art. • ${(s.items || []).reduce((sum, i) => sum + i.qty, 0)} u.`,
+        date: s.date,
+        amount: s.total || 0,
+        timestamp: ts
+      });
     });
-  }, [stats.periodDeliveries, searchTerm]);
 
-  // --- ACTION HANDLERS ---
-  const handleOpenPreview = (record: DailyRecord | Quote, type: 'sale' | 'delivery', e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
-    setSelectedRecord(record);
-    setPreviewType(type);
-  };
+    periodExpenses.forEach(e => {
+      const ts = new Date(e.date).getTime() || 0;
+      const debt = getExpenseRemaining(e);
+      recentList.push({
+        id: `exp-${e.id}`,
+        type: 'expense',
+        title: e.description || e.category || 'Dépense diverse',
+        subtitle: `${e.category || 'Charge'}${e.supplier ? ` • ${e.supplier}` : ''}`,
+        date: e.date,
+        amount: -(e.amount || 0),
+        debt,
+        timestamp: ts
+      });
+    });
 
-  const printOrderFromSale = (s: DailyRecord, e: React.MouseEvent) => {
-    e.stopPropagation();
-    generateInvoicePDF(s.items, { name: 'Client' }, 'sale');
-  };
+    periodIncomes.forEach(i => {
+      const ts = new Date(i.date).getTime() || 0;
+      recentList.push({
+        id: `inc-${i.id}`,
+        type: 'income',
+        title: i.description || i.source || 'Revenu additionnel',
+        subtitle: `${i.source || 'Revenu'}${i.receivedBy ? ` • Par: ${i.receivedBy}` : ''}`,
+        date: i.date,
+        amount: i.amount || 0,
+        timestamp: ts
+      });
+    });
 
-  const deleteHistoryRecord = async (id: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!hasAccess('transactions', 'delete')) {
-      showToast('Opération non autorisée.', 'error');
-      return;
-    }
-    if (confirm("Supprimer cet historique de vente ? Le stock NE sera PAS rétabli.")) {
-      await deleteDocument('dailyRecords', id);
-      showToast("Historique de vente supprimé.", 'success');
-    }
-  };
+    recentList.sort((a, b) => b.timestamp - a.timestamp);
 
-  const deleteQuoteRecord = async (id: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (!hasAccess('transactions', 'delete')) {
-      showToast('Opération non autorisée.', 'error');
-      return;
-    }
-    if (confirm("Supprimer ce bon de livraison ?")) {
-      await deleteDocument('quotes', id);
-      showToast("Bon de livraison supprimé.", 'success');
-    }
-  };
+    return {
+      periodSales,
+      periodExpenses,
+      periodIncomes,
+      totalSales,
+      totalExpenses,
+      totalIncomes,
+      totalRentrees,
+      soldeNet,
+      totalUnitsSold,
+      avgSale,
+      avgExpense,
+      totalDebts,
+      unpaidCount,
+      paidFullCount,
+      settlementRate,
+      categoryBreakdown,
+      recentTransactions: recentList.slice(0, 6)
+    };
+  }, [dailyRecords, expenses, incomes, selectedYear, selectedMonth]);
 
-  const handleSaveInvoice = async (updated: InvoiceData) => {
-    if (updated.type === 'sale') {
-      const record = dailyRecords.find(r => r.id === updated.id);
-      if (record) {
-        const payload: DailyRecord = {
-          ...record,
-          date: updated.date,
-        };
-        await setDocument('dailyRecords', payload.id, payload);
+  // Évolution Mensuelle Flux de Trésorerie (Comparatif Rentrées vs Dépenses)
+  const monthlyFlowData = useMemo(() => {
+    const inflows = Array(12).fill(0);
+    const outflows = Array(12).fill(0);
+
+    dailyRecords
+      .filter(r => {
+        const parsed = getItemYearAndMonth(r.date);
+        return parsed ? parsed.year === selectedYear : false;
+      })
+      .forEach(r => {
+        const parsed = getItemYearAndMonth(r.date);
+        if (parsed) inflows[parsed.month] += (r.total || 0);
+      });
+
+    incomes
+      .filter(i => {
+        const parsed = getItemYearAndMonth(i.date);
+        return parsed ? parsed.year === selectedYear : false;
+      })
+      .forEach(i => {
+        const parsed = getItemYearAndMonth(i.date);
+        if (parsed) inflows[parsed.month] += (i.amount || 0);
+      });
+
+    expenses
+      .filter(e => {
+        const parsed = getItemYearAndMonth(e.date);
+        return parsed ? parsed.year === selectedYear : false;
+      })
+      .forEach(e => {
+        const parsed = getItemYearAndMonth(e.date);
+        if (parsed) outflows[parsed.month] += (e.amount || 0);
+      });
+
+    return {
+      labels: MONTHS,
+      datasets: [
+        {
+          label: 'Rentrées (CA + Revenus)',
+          data: inflows,
+          backgroundColor: '#10B981',
+          borderRadius: 6,
+        },
+        {
+          label: 'Dépenses & Achats',
+          data: outflows,
+          backgroundColor: '#EF4444',
+          borderRadius: 6,
+        }
+      ]
+    };
+  }, [dailyRecords, incomes, expenses, selectedYear]);
+
+  const flowComparisonOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'top' as const,
+        labels: {
+          boxWidth: 12,
+          padding: 12,
+          font: { size: 11, weight: 'bold' as const }
+        }
+      },
+      tooltip: {
+        callbacks: {
+          label: (context: any) => `${context.dataset.label}: ${Number(context.raw).toLocaleString()} F`
+        }
       }
-    } else {
-      const quote = quotes.find(q => q.id === updated.id);
-      if (quote) {
-        const payload: Quote = {
-          ...quote,
-          clientName: updated.clientName || quote.clientName,
-          clientPhone: updated.clientPhone || quote.clientPhone,
-          date: updated.date
-        };
-        await setDocument('quotes', payload.id, payload);
+    },
+    scales: {
+      y: {
+        beginAtZero: true,
+        ticks: {
+          callback: (value: any) => `${(value / 1000).toFixed(0)}k F`
+        }
       }
     }
-    setSelectedRecord(null);
+  };
+
+  const categoryChartColors = [
+    '#10B981', '#3B82F6', '#F59E0B', '#EC4899', '#8B5CF6', 
+    '#14B8A6', '#F97316', '#6366F1', '#84CC16', '#06B6D4'
+  ];
+
+  const categoryDoughnutData = {
+    labels: transactionsStats.categoryBreakdown.length > 0 
+      ? transactionsStats.categoryBreakdown.slice(0, 6).map(c => c.name) 
+      : ['Aucune dépense'],
+    datasets: [
+      {
+        data: transactionsStats.categoryBreakdown.length > 0 
+          ? transactionsStats.categoryBreakdown.slice(0, 6).map(c => c.amount) 
+          : [1],
+        backgroundColor: transactionsStats.categoryBreakdown.length > 0
+          ? categoryChartColors.slice(0, transactionsStats.categoryBreakdown.length)
+          : ['#334155'],
+        borderWidth: 0,
+      }
+    ]
+  };
+
+  const categoryDoughnutOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: {
+        position: 'bottom' as const,
+        labels: {
+          boxWidth: 10,
+          padding: 8,
+          font: { size: 10 }
+        }
+      },
+      tooltip: {
+        callbacks: {
+          label: (context: any) => `${context.label}: ${Number(context.raw).toLocaleString()} F`
+        }
+      }
+    }
   };
 
   // --- CHART CONFIGS ---
@@ -539,215 +720,269 @@ export const DashboardRH: React.FC = () => {
         </div>
       </div>
 
-      {/* 5. Historique & Documents Commerciaux */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="relative max-w-xs w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              placeholder="Rechercher une facture ou bon..."
-              value={searchTerm}
-              onChange={e => setSearchTerm(e.target.value)}
-              className="form-input pl-9 py-2 text-xs bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm w-full"
-            />
-          </div>
-        </div>
-
-        {/* Sub-tab selection */}
-        <div className="flex bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border dark:border-slate-800 self-stretch md:self-auto">
-          <button 
-            onClick={() => { setActiveTab('sales'); setSearchTerm(''); }}
-            className={`py-1.5 px-4 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-              activeTab === 'sales' 
-                ? 'bg-white dark:bg-slate-800 text-brand shadow-sm' 
-                : 'text-slate-500 hover:bg-slate-200/40 dark:hover:bg-slate-800/40'
-            }`}
-          >
-            Factures POS ({filteredSales.length})
-          </button>
-          <button 
-            onClick={() => { setActiveTab('deliveries'); setSearchTerm(''); }}
-            className={`py-1.5 px-4 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-              activeTab === 'deliveries' 
-                ? 'bg-white dark:bg-slate-800 text-brand shadow-sm' 
-                : 'text-slate-500 hover:bg-slate-200/40 dark:hover:bg-slate-800/40'
-            }`}
-          >
-            Bons Livraisons ({filteredDeliveries.length})
-          </button>
-        </div>
-      </div>
-
-      {/* 4. POS / Deliveries lists */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm flex flex-col overflow-hidden">
+      {/* 5. Statistiques & Analyse des Transactions */}
+      <div className="flex flex-col gap-5">
         
-        {activeTab === 'sales' ? (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px]">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
-                  <th className="table-header">Référence</th>
-                  <th className="table-header">Date</th>
-                  <th className="table-header text-right">Items vendus</th>
-                  <th className="table-header text-right">Chiffre d'Affaires</th>
-                  <th className="table-header text-right">Marge Bénéf.</th>
-                  <th className="table-header text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredSales.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm italic text-slate-400">
-                      Aucune transaction trouvée pour cette période.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredSales.sort((a,b) => b.id - a.id).map(s => {
-                    const margin = s.total - s.totalCost;
-                    return (
-                      <tr key={s.id} className="table-row">
-                        <td className="table-cell font-bold text-slate-700 dark:text-slate-300">
-                          FAC-{s.id.toString().slice(-6)}
-                        </td>
-                        <td className="table-cell font-mono text-xs">
-                          {new Date(s.date).toLocaleDateString('fr-FR')}
-                        </td>
-                        <td className="table-cell text-right font-semibold">
-                          {s.items.reduce((sum, i) => sum + i.qty, 0)} u.
-                        </td>
-                        <td className="table-cell text-right font-mono font-bold text-brand">
-                          {s.total.toLocaleString()} F
-                        </td>
-                        <td className="table-cell text-right font-mono text-emerald-600 font-semibold">
-                          +{margin.toLocaleString()} F
-                        </td>
-                        <td className="table-cell text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button 
-                              onClick={(e) => handleOpenPreview(s, 'sale', e)}
-                              className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-brand transition-colors cursor-pointer"
-                              title="Visualiser la facture"
-                            >
-                              <Eye className="w-4.5 h-4.5" />
-                            </button>
-                            <button 
-                              onClick={(e) => printOrderFromSale(s, e)}
-                              className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-blue-600 transition-colors cursor-pointer"
-                              title="Imprimer le reçu/facture"
-                            >
-                              <Printer className="w-4.5 h-4.5" />
-                            </button>
-                            {hasAccess('transactions', 'delete') && (
-                              <button 
-                                onClick={(e) => deleteHistoryRecord(s.id, e)}
-                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-red-600 transition-colors cursor-pointer"
-                                title="Supprimer la vente"
-                              >
-                                <Trash2 className="w-4.5 h-4.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+        {/* Section Header */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 bg-brand/10 text-brand rounded-xl border border-brand/20">
+              <Receipt className="w-5 h-5 text-brand" />
+            </div>
+            <div>
+              <h4 className="font-bold text-slate-800 dark:text-white text-base">Statistiques & Analyse des Transactions</h4>
+              <p className="text-xs text-slate-400">Indicateurs clés d'encaissement, postes de charges et suivi des règlements</p>
+            </div>
           </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[650px]">
-              <thead>
-                <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
-                  <th className="table-header">Référence</th>
-                  <th className="table-header">Date</th>
-                  <th className="table-header">Destinataire</th>
-                  <th className="table-header text-right">Volume Livré</th>
-                  <th className="table-header text-right">Valeur Estimée</th>
-                  <th className="table-header text-center">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredDeliveries.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-sm italic text-slate-400">
-                      Aucun bon de livraison enregistré.
-                    </td>
-                  </tr>
-                ) : (
-                  filteredDeliveries.sort((a,b) => b.id - a.id).map(q => {
-                    return (
-                      <tr key={q.id} className="table-row">
-                        <td className="table-cell font-bold text-slate-700 dark:text-slate-300">
-                          BON-{q.id.toString().slice(-6)}
-                        </td>
-                        <td className="table-cell font-mono text-xs">
-                          {new Date(q.date).toLocaleDateString('fr-FR')}
-                        </td>
-                        <td className="table-cell font-semibold">{q.clientName}</td>
-                        <td className="table-cell text-right font-semibold">
-                          {q.items.reduce((sum, i) => sum + i.qty, 0)} u.
-                        </td>
-                        <td className="table-cell text-right font-mono font-bold text-brand">
-                          {q.total.toLocaleString()} F
-                        </td>
-                        <td className="table-cell text-center">
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button 
-                              onClick={(e) => handleOpenPreview(q, 'delivery', e)}
-                              className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-brand transition-colors cursor-pointer"
-                              title="Visualiser le bon de livraison"
-                            >
-                              <Eye className="w-4.5 h-4.5" />
-                            </button>
-                            {hasAccess('transactions', 'delete') && (
-                              <button 
-                                onClick={(e) => deleteQuoteRecord(q.id, e)}
-                                className="p-1.5 rounded-lg bg-slate-50 hover:bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-red-600 transition-colors cursor-pointer"
-                                title="Supprimer le bon"
-                              >
-                                <Trash2 className="w-4.5 h-4.5" />
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+
+          <button
+            type="button"
+            onClick={handleNavigateToTransactions}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-brand text-white text-xs font-semibold hover:bg-brand-dark transition-all duration-150 shadow-sm cursor-pointer active:scale-95 self-start sm:self-auto"
+          >
+            <span>Gérer les transactions</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* 4 Cartes KPIs Transactions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5">
+          {/* KPI 1 : Volume global des transactions */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Volume des Opérations</span>
+              <span className="text-2xl font-extrabold text-slate-800 dark:text-white font-sans block mt-1">
+                {transactionsStats.periodSales.length + transactionsStats.periodExpenses.length + transactionsStats.periodIncomes.length}
+              </span>
+              <span className="text-xs text-slate-500 font-medium mt-1 block">
+                {transactionsStats.periodSales.length} ventes • {transactionsStats.periodExpenses.length} charges • {transactionsStats.periodIncomes.length} entrées
+              </span>
+            </div>
+            <div className="p-3.5 bg-indigo-50 dark:bg-indigo-950/20 text-indigo-600 rounded-2xl border border-indigo-500/10">
+              <Layers className="w-5 h-5" />
+            </div>
           </div>
-        )}
+
+          {/* KPI 2 : Panier Moyen Vente POS */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Panier Moyen POS</span>
+              <span className="text-2xl font-extrabold text-emerald-600 dark:text-emerald-400 font-mono block mt-1">
+                {transactionsStats.avgSale.toLocaleString()} F
+              </span>
+              <span className="text-xs text-slate-500 font-medium mt-1 block">
+                {transactionsStats.totalUnitsSold.toLocaleString()} article(s) écoulé(s)
+              </span>
+            </div>
+            <div className="p-3.5 bg-emerald-50 dark:bg-emerald-950/20 text-emerald-600 rounded-2xl border border-emerald-500/10">
+              <ShoppingBag className="w-5 h-5" />
+            </div>
+          </div>
+
+          {/* KPI 3 : Dépense Moyenne */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl flex items-center justify-between shadow-sm">
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Charge Moyenne</span>
+              <span className="text-2xl font-extrabold text-red-500 dark:text-red-400 font-mono block mt-1">
+                {transactionsStats.avgExpense.toLocaleString()} F
+              </span>
+              <span className="text-xs text-slate-500 font-medium mt-1 block">
+                {transactionsStats.totalExpenses.toLocaleString()} F de charges totales
+              </span>
+            </div>
+            <div className="p-3.5 bg-red-50 dark:bg-red-950/20 text-red-600 rounded-2xl border border-red-500/10">
+              <CreditCard className="w-5 h-5" />
+            </div>
+          </div>
+
+          {/* KPI 4 : Dettes & Restes à Payer */}
+          <div className={`border p-5 rounded-2xl flex items-center justify-between shadow-sm ${
+            transactionsStats.totalDebts > 0
+              ? 'bg-amber-500/5 border-amber-500/30 dark:bg-amber-950/15'
+              : 'bg-white dark:bg-slate-900 border-slate-200/50 dark:border-slate-800/80'
+          }`}>
+            <div>
+              <span className="text-2xs font-bold uppercase tracking-wider text-slate-400">Dettes Fournisseurs</span>
+              <span className="text-2xl font-extrabold text-amber-500 dark:text-amber-400 font-mono block mt-1">
+                {transactionsStats.totalDebts.toLocaleString()} F
+              </span>
+              <span className="text-xs text-slate-500 font-medium mt-1 block">
+                {transactionsStats.unpaidCount > 0 
+                  ? `${transactionsStats.unpaidCount} facture(s) en attente de solde` 
+                  : 'Toutes les factures sont soldées'}
+              </span>
+            </div>
+            <div className="p-3.5 bg-amber-500/10 text-amber-500 rounded-2xl border border-amber-500/20">
+              <Clock className="w-5 h-5" />
+            </div>
+          </div>
+        </div>
+
+        {/* Graphiques Analytiques Spécifiques aux Transactions */}
+        <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
+          {/* Comparatif Mensuel Flux (Rentrées vs Dépenses) */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl xl:col-span-2 shadow-sm flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-5 h-5 text-brand" />
+                <h4 className="font-bold text-slate-800 dark:text-white text-sm">
+                  Flux Mensuel de Trésorerie : Rentrées vs Dépenses ({selectedYear})
+                </h4>
+              </div>
+              <span className="text-2xs px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 font-medium">
+                12 Mois Consolidés
+              </span>
+            </div>
+            <div className="h-64 relative">
+              <Bar data={monthlyFlowData} options={flowComparisonOptions} />
+            </div>
+          </div>
+
+          {/* Répartition des Dépenses par Catégorie */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-brand" />
+                <h4 className="font-bold text-slate-800 dark:text-white text-sm">Répartition des Charges</h4>
+              </div>
+              <span className="text-2xs text-slate-400">Par poste</span>
+            </div>
+            <div className="flex-1 min-h-[200px] flex items-center justify-center">
+              {transactionsStats.totalExpenses > 0 ? (
+                <div className="max-w-[200px] w-full">
+                  <Doughnut data={categoryDoughnutData} options={categoryDoughnutOptions} />
+                </div>
+              ) : (
+                <span className="text-sm italic text-slate-400">Aucune dépense enregistrée sur cette période.</span>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Double Colonne : Top Postes de Dépenses + Dernières Transactions */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          {/* Colonne Gauche : Top Postes de Dépenses */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <Receipt className="w-5 h-5 text-brand" />
+                <h4 className="font-bold text-slate-800 dark:text-white text-sm">Top Postes de Dépenses</h4>
+              </div>
+              <span className="text-xs text-slate-400 font-medium">
+                Total : {transactionsStats.totalExpenses.toLocaleString()} F
+              </span>
+            </div>
+
+            {transactionsStats.categoryBreakdown.length === 0 ? (
+              <div className="text-center py-10 text-slate-400 text-xs italic">
+                Aucune charge enregistrée pour cette sélection temporelle.
+              </div>
+            ) : (
+              <div className="space-y-3.5">
+                {transactionsStats.categoryBreakdown.slice(0, 5).map((cat, idx) => (
+                  <div key={idx} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-300">
+                        {cat.name}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                          {cat.amount.toLocaleString()} F
+                        </span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 font-medium">
+                          {cat.percentage}%
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.max(5, cat.percentage)}%`,
+                          backgroundColor: categoryChartColors[idx % categoryChartColors.length]
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Colonne Droite : Flux Récent des Transactions */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <ArrowRightLeft className="w-5 h-5 text-brand" />
+                <h4 className="font-bold text-slate-800 dark:text-white text-sm">Dernières Transactions Enregistrées</h4>
+              </div>
+              <button
+                type="button"
+                onClick={handleNavigateToTransactions}
+                className="text-xs text-brand hover:underline font-semibold cursor-pointer"
+              >
+                Voir tout
+              </button>
+            </div>
+
+            {transactionsStats.recentTransactions.length === 0 ? (
+              <div className="text-center py-10 text-slate-400 text-xs italic">
+                Aucune transaction disponible pour cette sélection temporelle.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                {transactionsStats.recentTransactions.map((tx) => (
+                  <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`p-2 rounded-xl flex-shrink-0 ${
+                        tx.type === 'sale'
+                          ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                          : tx.type === 'income'
+                          ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                          : 'bg-red-500/10 text-red-600 dark:text-red-400'
+                      }`}>
+                        {tx.type === 'sale' ? (
+                          <ShoppingBag className="w-4 h-4" />
+                        ) : tx.type === 'income' ? (
+                          <ArrowUpRight className="w-4 h-4" />
+                        ) : (
+                          <ArrowDownRight className="w-4 h-4" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {tx.title}
+                        </p>
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {new Date(tx.date).toLocaleDateString('fr-FR')} • {tx.subtitle}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right flex-shrink-0">
+                      <span className={`text-xs font-bold font-mono block ${
+                        tx.amount >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}>
+                        {tx.amount >= 0 ? '+' : ''}{tx.amount.toLocaleString()} F
+                      </span>
+                      {tx.debt && tx.debt > 0 ? (
+                        <span className="text-[10px] text-amber-500 font-medium">
+                          Reste: {tx.debt.toLocaleString()} F
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400">Soldé</span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
 
       </div>
-
-      {/* Print Preview Modal */}
-      {selectedRecord && (
-        <InvoicePreviewModal
-          isOpen={!!selectedRecord}
-          onClose={() => setSelectedRecord(null)}
-          data={{
-            id: selectedRecord.id,
-            date: selectedRecord.date,
-            clientName: previewType === 'sale' ? 'Client Comptoir' : (selectedRecord as Quote).clientName,
-            clientPhone: previewType === 'sale' ? '' : (selectedRecord as Quote).clientPhone,
-            items: selectedRecord.items.map(i => ({
-              name: i.name,
-              qty: i.qty,
-              price: i.price,
-              initialStock: (i as any).initialStock,
-              finalStock: (i as any).finalStock,
-              unit: (i as any).unit || (i as any).saleUnit
-            })),
-            type: previewType,
-            total: selectedRecord.total
-          }}
-          onSave={handleSaveInvoice}
-        />
-      )}
 
     </div>
   );

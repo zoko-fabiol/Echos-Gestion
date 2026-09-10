@@ -46,6 +46,8 @@ function createWindow() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      webviewTag: false,
+      webSecurity: true,
       preload: path.join(__dirname, 'preload.js')
     }
   });
@@ -56,9 +58,14 @@ function createWindow() {
     mainWindow.show();
   });
 
+  // Interdire l'injection ou l'attachement de webviews non autorisées
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
+  });
+
   // Autoriser les fenêtres popups pour l'authentification Microsoft & Firebase
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
       if (
         !url.includes('login.microsoftonline.com') &&
         !url.includes('echo-gestion-d2fd2.firebaseapp.com') &&
@@ -69,6 +76,9 @@ function createWindow() {
         shell.openExternal(url).catch(() => {});
         return { action: 'deny' };
       }
+    } else {
+      // Rejeter tout protocole non http(s) (file://, javascript:, vbscript:, etc.)
+      return { action: 'deny' };
     }
 
     if (

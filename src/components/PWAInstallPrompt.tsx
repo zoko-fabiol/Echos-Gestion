@@ -35,7 +35,7 @@ export default function PWAInstallPrompt() {
       setIsInstalled(true);
       setIsVisible(false);
       setInstallEvent(null);
-      console.info('[PWA] Application installée avec succès ✅');
+      console.info('[PWA] Application installée avec succès.');
     });
 
     return () => {

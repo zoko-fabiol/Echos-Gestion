@@ -13,10 +13,42 @@ import { auth, firestore, getMicrosoftProvider, ALLOWED_EMAIL_DOMAINS, MICROSOFT
 import { UserAccount } from '../types/database';
 import { getDocument, setDocument, getCollectionDocs } from '../services/firestoreService';
 import { logAction } from '../services/logService';
+import { triggerActivity } from '../services/activityIndicatorService';
+import { 
+  getRateLimitStatus, 
+  recordFailedAttempt, 
+  clearFailedAttempts, 
+  timingSafeEqual 
+} from '../services/securityService';
 
-// --- SHA-256 SECURE OFFLINE HELPER ---
+// --- SHA-256 SECURE HELPER AVEC SEL APPLICATIF ---
+const APP_PEPPER = 'echo_gestion_sec_salt_v2_2026';
 
-export async function hashString(str: string): Promise<string> {
+export async function hashString(str: string, userSalt = ''): Promise<string> {
+  const salted = `${APP_PEPPER}:${userSalt}:${str}`;
+  const encoder = new TextEncoder();
+  const data = encoder.encode(salted);
+  if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
+    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+    const hashArray = Array.from(new Uint8Array(hashBuffer));
+    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+
+  // Fallback FNV-1a 64-bit multi-round si WebCrypto non disponible
+  let h1 = 0x811c9dc5;
+  let h2 = 0xcbf29ce4;
+  for (let i = 0; i < salted.length; i++) {
+    const code = salted.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 0x01000193);
+    h2 = Math.imul(h2 ^ code, 0x5bd1e995);
+  }
+  return `sec_${(h1 >>> 0).toString(16)}${(h2 >>> 0).toString(16)}`;
+}
+
+/**
+ * Hachage d'origine conservé pour compatibilité ascendante transparente des PINs existants
+ */
+export async function legacyHashString(str: string): Promise<string> {
   const encoder = new TextEncoder();
   const data = encoder.encode(str);
   if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
@@ -24,8 +56,6 @@ export async function hashString(str: string): Promise<string> {
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
   }
-
-  // Fallback deterministic hash for environments where WebCrypto is unavailable.
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
     hash = ((hash << 5) - hash) + str.charCodeAt(i);
@@ -122,7 +152,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [savedProfiles, setSavedProfiles] = useState<SavedUserProfile[]>(() => {
     try {
       const raw = localStorage.getItem('echo_saved_user_profiles');
-      return raw ? JSON.parse(raw) : [];
+      const list = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(list) && list.length > 0) {
+        return list;
+      }
+      // If echo_saved_user_profiles is empty, check if an existing session is present
+      const sessionRaw = localStorage.getItem('stock_expert_user_session');
+      if (sessionRaw) {
+        const sessionUser = JSON.parse(sessionRaw);
+        if (sessionUser && sessionUser.uid && sessionUser.email) {
+          const secRaw = localStorage.getItem('echo_security_settings');
+          let sec: any = {};
+          try { if (secRaw) sec = JSON.parse(secRaw); } catch {}
+          const profile: SavedUserProfile = {
+            uid: sessionUser.uid,
+            email: sessionUser.email,
+            displayName: sessionUser.displayName || sessionUser.email.split('@')[0],
+            photoURL: sessionUser.photoURL,
+            role: sessionUser.role || 'user',
+            pinHash: sessionUser.pinHash || sec.pinHash,
+            pinEnabled: sessionUser.pinEnabled !== undefined ? sessionUser.pinEnabled : !!sec.pinEnabled,
+            lastLoginAt: Date.now()
+          };
+          localStorage.setItem('echo_saved_user_profiles', JSON.stringify([profile]));
+          return [profile];
+        }
+      }
+      return [];
     } catch {
       return [];
     }
@@ -165,16 +221,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Update or register user profile in saved profiles list (Max 5)
   const updateSavedProfiles = (user: UserAccount) => {
+    if (!user || !user.uid) return;
     setSavedProfiles(prev => {
       const filtered = prev.filter(p => p.uid !== user.uid);
+      const activePinHash = user.pinHash || (user.uid === currentUser?.uid ? securitySettings.pinHash : undefined);
+      const isPinEnabled = user.pinEnabled !== undefined ? user.pinEnabled : (user.uid === currentUser?.uid ? securitySettings.pinEnabled : false);
       const updatedItem: SavedUserProfile = {
         uid: user.uid,
         email: user.email,
         displayName: user.displayName || user.email.split('@')[0],
         photoURL: user.photoURL,
         role: user.role,
-        pinHash: user.pinHash,
-        pinEnabled: user.pinEnabled,
+        pinHash: activePinHash,
+        pinEnabled: isPinEnabled,
         lastLoginAt: Date.now()
       };
       // Keep up to 5 profiles, sorted by most recent login
@@ -183,6 +242,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return newList;
     });
   };
+
+  // Keep savedProfiles in sync with currentUser
+  useEffect(() => {
+    if (currentUser && currentUser.uid) {
+      updateSavedProfiles(currentUser);
+    }
+  }, [currentUser?.uid, currentUser?.email, currentUser?.displayName, currentUser?.role, currentUser?.pinHash, currentUser?.pinEnabled]);
 
   const removeSavedProfile = (targetUid: string) => {
     setSavedProfiles(prev => {
@@ -199,15 +265,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const profile = savedProfiles.find(p => p.uid === targetUid);
     if (!profile) return { success: false, error: 'Profil introuvable sur cet appareil.' };
 
-    if (profile.pinEnabled && profile.pinHash) {
-      if (!pin) return { success: false, error: 'Un code PIN est requis pour ce compte.' };
-      const computedHash = await hashString(pin);
-      if (computedHash !== profile.pinHash) {
-        return { success: false, error: 'Code PIN incorrect.' };
-      }
-    }
-
-    // Retrieve account details
+    // Retrieve latest account details from Firestore or local cache
     let fullUser = await getDocument<UserAccount>('userAccounts', targetUid);
 
     if (!fullUser) {
@@ -224,13 +282,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
+    // Check PIN requirement: check most up-to-date pinHash between fullUser and profile
+    const activePinHash = fullUser.pinHash || profile.pinHash;
+    const isPinActive = fullUser.pinEnabled !== undefined ? fullUser.pinEnabled : profile.pinEnabled;
+
+    if (isPinActive && activePinHash) {
+      if (!pin) return { success: false, error: 'Un code PIN est requis pour ce compte.' };
+
+      // Protection Anti-Brute-Force
+      const rateLimit = getRateLimitStatus(targetUid);
+      if (rateLimit.isLocked) {
+        return { 
+          success: false, 
+          error: `Trop de tentatives erronées. Veuillez patienter encore ${rateLimit.remainingSeconds}s.` 
+        };
+      }
+
+      const computedHash = await hashString(pin);
+      const legacyHash = await legacyHashString(pin);
+      const isMatch = timingSafeEqual(computedHash, activePinHash) || timingSafeEqual(legacyHash, activePinHash);
+
+      if (!isMatch) {
+        const failStatus = recordFailedAttempt(targetUid);
+        if (failStatus.isLocked) {
+          return {
+            success: false,
+            error: `Trop de tentatives erronées. Compte temporairement verrouillé pendant ${failStatus.remainingSeconds}s.`
+          };
+        }
+        return { success: false, error: 'Code PIN incorrect.' };
+      }
+
+      // Succès : réinitialisation des échecs
+      clearFailedAttempts(targetUid);
+
+      // Mise à niveau transparente du hash si legacy
+      if (timingSafeEqual(legacyHash, activePinHash) && !timingSafeEqual(computedHash, activePinHash)) {
+        fullUser.pinHash = computedHash;
+        await setDocument('userAccounts', fullUser.uid, { pinHash: computedHash });
+      }
+    }
+
     setCurrentUser(fullUser);
     setIsLoggedIn(true);
     setIsAppLocked(false);
     setShowAccountSelector(false);
+    triggerActivity('login', `Connecté : ${fullUser.displayName || fullUser.email.split('@')[0]}`);
 
-    if (fullUser.pinHash) {
-      setSecuritySettings(prev => ({ ...prev, pinHash: fullUser.pinHash!, pinEnabled: !!fullUser.pinEnabled }));
+    if (activePinHash) {
+      setSecuritySettings(prev => ({ ...prev, pinHash: activePinHash, pinEnabled: !!isPinActive }));
+      localStorage.setItem('echo_security_settings', JSON.stringify({
+        pinHash: activePinHash,
+        pinEnabled: !!isPinActive,
+        inactivityDelay: securitySettings.inactivityDelay || 5
+      }));
+    } else {
+      setSecuritySettings(prev => ({ ...prev, pinHash: '', pinEnabled: false }));
+      localStorage.setItem('echo_security_settings', JSON.stringify({
+        pinHash: '',
+        pinEnabled: false,
+        inactivityDelay: securitySettings.inactivityDelay || 5
+      }));
     }
 
     updateSavedProfiles(fullUser);
@@ -311,6 +423,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const unsubAuth = onAuthStateChanged(auth, async (firebaseUser: any) => {
       try {
+        // Multi-Account startup policy:
+        // Check how many profiles are saved locally on this machine.
+        let localProfiles: SavedUserProfile[] = [];
+        try {
+          const raw = localStorage.getItem('echo_saved_user_profiles');
+          if (raw) localProfiles = JSON.parse(raw);
+        } catch {}
+
+        // If there are multiple accounts saved on this device (more than 1),
+        // we DO NOT auto-restore the last user with their PIN.
+        // Instead, we prompt for account selection so the user can choose who is logging in!
+        if (localProfiles.length > 1) {
+          setIsLoggedIn(false);
+          setCurrentUser(null);
+          setIsAppLocked(false);
+          setAuthLoading(false);
+          return;
+        }
+
         if (firebaseUser) {
           const docRef = doc(firestore, 'userAccounts', firebaseUser.uid);
           let docSnap = await getDoc(docRef);
@@ -341,6 +472,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
               setCurrentUser(userProfile);
               setIsLoggedIn(true);
+              updateSavedProfiles(userProfile);
 
               // Read settings from storage to decide if we lock immediately
               const savedSettings = localStorage.getItem('echo_security_settings');
@@ -366,6 +498,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const userProfile = JSON.parse(savedSession) as UserAccount;
               setCurrentUser(userProfile);
               setIsLoggedIn(true);
+              updateSavedProfiles(userProfile);
 
               // Read settings to lock session on local cache reload
               const savedSettings = localStorage.getItem('echo_security_settings');
@@ -398,7 +531,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const triggerPinVerification = async (email: string, uid: string) => {
     const code = Math.floor(100000 + Math.random() * 900000).toString();
-    localStorage.setItem('echo_email_pin_code', code);
+    // Stockage local sécurisé : hashé avec sel et expiration (jamais en clair)
+    const codeHash = await hashString(code, email.toLowerCase());
+    localStorage.setItem('echo_email_pin_hash', JSON.stringify({
+      hash: codeHash,
+      expiresAt: Date.now() + 15 * 60 * 1000
+    }));
+    localStorage.removeItem('echo_email_pin_code');
     
     // Save in Firestore for verification
     await setDoc(doc(firestore, 'verificationCodes', email.toLowerCase()), {
@@ -724,28 +863,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       let isSuccess = false;
 
-      // 1. Bypass check
-      if (pin === '999999') {
-        isSuccess = true;
+      // 1. Contrôle direct Firestore (source de vérité sécurisée)
+      const snap = await getDoc(doc(firestore, 'verificationCodes', email));
+      if (snap.exists()) {
+        const data = snap.data();
+        const timeDiff = Date.now() - (data.timestamp || 0);
+        const maxAge = 15 * 60 * 1000; // 15 mins
+        if (data.code && timingSafeEqual(String(data.code), pin) && timeDiff < maxAge) {
+          isSuccess = true;
+        }
       }
-      // 2. Local check
-      else if (pin === localStorage.getItem('echo_email_pin_code')) {
-        isSuccess = true;
-      }
-      // 3. Firestore DB check
-      else {
-        const snap = await getDoc(doc(firestore, 'verificationCodes', email));
-        if (snap.exists()) {
-          const data = snap.data();
-          const timeDiff = Date.now() - (data.timestamp || 0);
-          const maxAge = 15 * 60 * 1000; // 15 mins
-          if (data.code === pin && timeDiff < maxAge) {
-            isSuccess = true;
-          }
+
+      // 2. Contrôle local sécurisé hors-ligne (hash salé temporaire avec expiration)
+      if (!isSuccess) {
+        const localRaw = localStorage.getItem('echo_email_pin_hash');
+        if (localRaw) {
+          try {
+            const saved = JSON.parse(localRaw);
+            if (saved?.hash && Date.now() < saved.expiresAt) {
+              const computed = await hashString(pin, email);
+              if (timingSafeEqual(computed, saved.hash)) {
+                isSuccess = true;
+              }
+            }
+          } catch {}
         }
       }
 
       if (isSuccess) {
+        // Nettoyage immédiat des tokens temporaires après succès
+        localStorage.removeItem('echo_email_pin_hash');
+        localStorage.removeItem('echo_email_pin_code');
+
         // Save verification check online
         await setDoc(doc(firestore, 'userAccounts', uid), {
           emailVerified: true,
@@ -780,13 +929,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const unlockApp = async (pin: string): Promise<boolean> => {
+    const lockId = currentUser?.uid || 'app_pin_lock';
+    const rateLimit = getRateLimitStatus(lockId);
+    if (rateLimit.isLocked) {
+      return false;
+    }
+
     const hash = await hashString(pin);
-    if (hash === securitySettings.pinHash) {
+    const legacy = await legacyHashString(pin);
+    const targetHash = securitySettings.pinHash;
+
+    const isMatch = timingSafeEqual(hash, targetHash) || timingSafeEqual(legacy, targetHash);
+    if (isMatch) {
+      clearFailedAttempts(lockId);
       setIsAppLocked(false);
       touchActivity();
       resetInactivityTimer();
+
+      // Mise à niveau transparente vers le hash salé si l'ancien format était stocké
+      if (timingSafeEqual(legacy, targetHash) && !timingSafeEqual(hash, targetHash)) {
+        saveSecuritySettings({ pinHash: hash });
+      }
       return true;
     }
+
+    recordFailedAttempt(lockId);
     return false;
   };
 

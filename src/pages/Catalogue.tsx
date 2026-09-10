@@ -1,16 +1,19 @@
 import React, { useState, useMemo } from 'react';
 import { useCollection } from '../hooks/useFirestore';
 import { Product } from '../types/database';
-import { Search, Filter, AlertTriangle, AlertCircle, ShoppingCart } from 'lucide-react';
+import { Filter, AlertTriangle, AlertCircle, ShoppingCart, ArrowRight } from 'lucide-react';
 import { CATEGORIES_PRODUITS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
+import { SearchInput } from '../components/ui/SearchInput';
+import { matchesSearch } from '../utils/searchHelpers';
 
 interface CatalogueProps {
   cart: (Product & { qty: number })[];
   addToCart: (product: Product) => void;
+  onNavigateToCaisse?: () => void;
 }
 
-export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
+export const Catalogue = ({ cart, addToCart, onNavigateToCaisse }: CatalogueProps) => {
   const products = useCollection<Product>('inventory');
 
   // Extract unique categories from actual database products & fallback to defaults
@@ -30,9 +33,9 @@ export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
 
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
-      const matchesSearch = 
-        p.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-        p.category.toLowerCase().includes(searchTerm.toLowerCase());
+      const matchSearch = 
+        matchesSearch(p.name, searchTerm) || 
+        matchesSearch(p.category, searchTerm);
       
       const matchesCategory = selectedCategory ? p.category === selectedCategory : true;
 
@@ -48,7 +51,7 @@ export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
         matchesType = type === typeFilter;
       }
 
-      return matchesSearch && matchesCategory && matchesType;
+      return matchSearch && matchesCategory && matchesType;
     });
   }, [products, searchTerm, typeFilter, selectedCategory]);
 
@@ -84,22 +87,21 @@ export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
     return 'text-brand font-medium dark:text-emerald-400';
   };
 
+  const cartItemCount = cart.reduce((acc, curr) => acc + (curr.qty || 0), 0);
+  const cartTotalAmount = cart.reduce((acc, curr) => acc + ((curr.salePrice || 0) * (curr.qty || 0)), 0);
+
   return (
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* Search and Filters panel */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
-        <div className="relative w-full md:max-w-xs">
-          <Search className="w-4 h-4 sm:w-5 sm:h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            placeholder="Rechercher dans le catalogue..."
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            className="form-input w-full pl-9 sm:pl-10 py-2 text-xs sm:text-sm bg-slate-50 dark:bg-slate-950 border-slate-200 shadow-sm"
-          />
-        </div>
+        <SearchInput
+          value={searchTerm}
+          onChange={setSearchTerm}
+          placeholder="Rechercher dans le catalogue..."
+          className="w-full md:max-w-xs"
+        />
 
         <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
           <Filter className="w-4 h-4 text-slate-400 flex-shrink-0 hidden sm:block" />
@@ -200,6 +202,36 @@ export const Catalogue = ({ cart, addToCart }: CatalogueProps) => {
 
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Floating Bottom Cart Quick-Access Bar */}
+      {cart.length > 0 && onNavigateToCaisse && (
+        <div className="fixed bottom-20 lg:bottom-6 left-1/2 -translate-x-1/2 z-30 max-w-lg w-[92%] sm:w-auto animate-slide-up">
+          <div className="bg-slate-900/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-700/80 shadow-2xl rounded-2xl p-3 sm:px-5 sm:py-3.5 flex items-center justify-between gap-4 text-white">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center flex-shrink-0">
+                <ShoppingCart className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold truncate">
+                  {cartItemCount} article{cartItemCount > 1 ? 's' : ''} dans le panier
+                </p>
+                <p className="text-2xs text-emerald-400 font-mono font-bold">
+                  Total : {cartTotalAmount.toLocaleString()} FCFA
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onNavigateToCaisse}
+              className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-xs sm:text-sm font-bold transition-all shadow-md flex items-center gap-2 cursor-pointer flex-shrink-0"
+            >
+              <span>Passer en caisse</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
