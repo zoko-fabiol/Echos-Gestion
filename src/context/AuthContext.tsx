@@ -29,9 +29,13 @@ export async function hashString(str: string, userSalt = ''): Promise<string> {
   const encoder = new TextEncoder();
   const data = encoder.encode(salted);
   if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    try {
+      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    } catch (err) {
+      console.warn('[Crypto] crypto.subtle.digest indisponible dans ce contexte, fallback actif', err);
+    }
   }
 
   // Fallback FNV-1a 64-bit multi-round si WebCrypto non disponible
@@ -52,9 +56,13 @@ export async function legacyHashString(str: string): Promise<string> {
   const encoder = new TextEncoder();
   const data = encoder.encode(str);
   if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
-    const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    try {
+      const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+      const hashArray = Array.from(new Uint8Array(hashBuffer));
+      return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+    } catch (err) {
+      console.warn('[Crypto] legacy crypto.subtle fallback actif', err);
+    }
   }
   let hash = 0;
   for (let i = 0; i < str.length; i++) {
@@ -363,23 +371,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const saveSecurityPin = async (pin: string) => {
-    if (!currentUser) {
+    let user = currentUser;
+    if (!user) {
+      const sessionRaw = localStorage.getItem('stock_expert_user_session');
+      if (sessionRaw) {
+        try {
+          user = JSON.parse(sessionRaw);
+        } catch {}
+      }
+    }
+
+    if (!user || !user.uid) {
       throw new Error('Impossible de configurer le PIN sans utilisateur connecté.');
     }
+
     const pinHash = await hashString(pin);
     const updatedUser: UserAccount = {
-      ...currentUser,
+      ...user,
       pinHash,
       pinEnabled: true,
       updatedAt: Date.now()
     };
 
-    await setDocument('userAccounts', currentUser.uid, updatedUser);
-
+    // 1. Sauvegarde locale prioritaire et immédiate (le verrou d'appareil est garanti sans dépendance réseau)
     setCurrentUser(updatedUser);
     setSecuritySettings(prev => ({ ...prev, pinHash, pinEnabled: true }));
     updateSavedProfiles(updatedUser);
     saveSecuritySettings({ pinHash, pinEnabled: true });
+    localStorage.setItem('stock_expert_user_session', JSON.stringify(updatedUser));
+
+    // 2. Synchronisation distante Firestore résiliente
+    try {
+      await setDocument('userAccounts', updatedUser.uid, updatedUser);
+    } catch (fsErr) {
+      console.warn('[Auth] Synchronisation Firestore différée pour le code PIN :', fsErr);
+    }
   };
 
   // Inactivity Locker
@@ -474,15 +500,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setIsLoggedIn(true);
               updateSavedProfiles(userProfile);
 
-              // Read settings from storage to decide if we lock immediately
+              // Read settings from storage or user profile
               const savedSettings = localStorage.getItem('echo_security_settings');
+              let activePinHash = userProfile.pinHash || '';
+              let isPinActive = userProfile.pinEnabled !== undefined ? userProfile.pinEnabled : !!activePinHash;
               if (savedSettings) {
                 try {
                   const parsed = JSON.parse(savedSettings);
-                  if (parsed.pinHash) {
-                    setIsAppLocked(true); // Ask for PIN on reconnect/load
-                  }
+                  if (parsed.pinHash) activePinHash = parsed.pinHash;
+                  if (parsed.pinEnabled !== undefined) isPinActive = parsed.pinEnabled;
                 } catch (e) {}
+              }
+              setSecuritySettings(prev => ({ ...prev, pinHash: activePinHash, pinEnabled: isPinActive }));
+              if (activePinHash && isPinActive) {
+                setIsAppLocked(true); // Ask for PIN on reconnect/load
               }
             } else {
               await signOut(auth);
@@ -653,6 +684,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setShowAccountSelector(false);
           updateSavedProfiles(userProfile);
           localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
+
+          if (userProfile.pinHash) {
+            setSecuritySettings(prev => ({ 
+              ...prev, 
+              pinHash: userProfile.pinHash!, 
+              pinEnabled: userProfile.pinEnabled !== undefined ? userProfile.pinEnabled : true 
+            }));
+            localStorage.setItem('echo_security_settings', JSON.stringify({
+              pinHash: userProfile.pinHash,
+              pinEnabled: userProfile.pinEnabled !== undefined ? userProfile.pinEnabled : true,
+              inactivityDelay: 5
+            }));
+          }
+
           await logAction('login', 'auth', `Connexion en ligne réussie (${email}) - Rôle: ${userProfile.role}`, userProfile.uid);
         } catch (authErr: any) {
           // If network error (offline WebView state or server unreachable), fallback to offline mode
@@ -843,6 +888,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setShowAccountSelector(false);
       updateSavedProfiles(userProfile);
       localStorage.setItem('stock_expert_user_session', JSON.stringify(userProfile));
+
+      if (userProfile.pinHash) {
+        setSecuritySettings(prev => ({ 
+          ...prev, 
+          pinHash: userProfile.pinHash!, 
+          pinEnabled: userProfile.pinEnabled !== undefined ? userProfile.pinEnabled : true 
+        }));
+        localStorage.setItem('echo_security_settings', JSON.stringify({
+          pinHash: userProfile.pinHash,
+          pinEnabled: userProfile.pinEnabled !== undefined ? userProfile.pinEnabled : true,
+          inactivityDelay: 5
+        }));
+      }
 
       touchActivity();
       resetInactivityTimer();

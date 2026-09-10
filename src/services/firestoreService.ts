@@ -13,11 +13,15 @@ import {
 import { firestore } from '../config/firebase';
 import { RhAppDataPayload } from '../types/database';
 
-function checkWritePermission(operation: string, collectionName: string): void {
+function checkWritePermission(operation: string, collectionName: string, docId?: string | number): void {
   try {
     const sessionRaw = localStorage.getItem('stock_expert_user_session');
     if (sessionRaw) {
       const u = JSON.parse(sessionRaw);
+      // Toujours autoriser un utilisateur à modifier son propre compte dans 'userAccounts' (ex: code PIN, préférences)
+      if (collectionName === 'userAccounts' && docId && String(docId) === String(u?.uid)) {
+        return;
+      }
       if (u && u.role === 'lecteur') {
         throw new Error(`Accès refusé : Le profil lecteur n'est pas autorisé à effectuer l'opération '${operation}' sur '${collectionName}'.`);
       }
@@ -50,28 +54,28 @@ export function sanitizeData<T>(obj: T): T {
 }
 
 export async function setDocument<T extends Record<string, any>>(collectionName: string, docId: string | number, data: T): Promise<void> {
-  checkWritePermission('setDocument', collectionName);
+  checkWritePermission('setDocument', collectionName, docId);
   const ref = doc(firestore, collectionName, String(docId));
   const cleanData = sanitizeData(data);
   await setDoc(ref, cleanData, { merge: true });
 }
 
 export async function addDocument<T extends Record<string, any>>(collectionName: string, docId: string | number, data: T): Promise<void> {
-  checkWritePermission('addDocument', collectionName);
+  checkWritePermission('addDocument', collectionName, docId);
   const ref = doc(firestore, collectionName, String(docId));
   const cleanData = sanitizeData(data);
   await setDoc(ref, cleanData);
 }
 
 export async function updateDocument<T extends Record<string, any>>(collectionName: string, docId: string | number, data: Partial<T>): Promise<void> {
-  checkWritePermission('updateDocument', collectionName);
+  checkWritePermission('updateDocument', collectionName, docId);
   const ref = doc(firestore, collectionName, String(docId));
   const cleanData = sanitizeData(data);
   await updateDoc(ref, cleanData as any);
 }
 
 export async function deleteDocument(collectionName: string, docId: string | number): Promise<void> {
-  checkWritePermission('deleteDocument', collectionName);
+  checkWritePermission('deleteDocument', collectionName, docId);
   const ref = doc(firestore, collectionName, String(docId));
   await deleteDoc(ref);
 }

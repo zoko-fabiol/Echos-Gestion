@@ -137,3 +137,18 @@ export function playDeleteSound(): void {
   playTone(440.00, now, 0.10, 0.12, 'sine');          // A4
   playTone(329.63, now + 0.08, 0.20, 0.11, 'sine');    // E4
 }
+
+/**
+ * Son d'erreur / saisie incorrecte :
+ * Bip court feutré
+ */
+export function playErrorSound(): void {
+  if (!isSoundEnabled()) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  const now = ctx.currentTime;
+  playTone(280.00, now, 0.08, 0.10, 'triangle');
+  playTone(220.00, now + 0.09, 0.12, 0.10, 'triangle');
+}
+
