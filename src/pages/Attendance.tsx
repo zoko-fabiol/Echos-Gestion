@@ -8,7 +8,7 @@ import { matchesSearch } from '../utils/searchHelpers';
 import { 
   CalendarDays, Check, X, AlertTriangle, ChevronLeft, 
   ChevronRight, MapPin, Calendar, UserPlus, Plus, FileText, FileSpreadsheet, Clock, Pencil,
-  StickyNote, Save, ChevronDown, ChevronUp
+  StickyNote, Save, ChevronDown, ChevronUp, CloudRain, Zap, Bus, Users, Package, CheckCircle2
 } from 'lucide-react';
 import { SITES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
@@ -619,25 +619,26 @@ export const Attendance: React.FC = () => {
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-3xs text-slate-400 font-medium">Suggestions :</span>
               {[
-                '🌧️ Intempéries / Pluie',
-                '⚡ Coupure d\'électricité',
-                '🚌 Retard transports',
-                '👥 Réunion d\'équipe',
-                '📦 Inventaire ponctuel',
-                '⚠️ Incident technique',
-                '✅ Journée normale sans incident'
-              ].map((tag) => (
+                { label: 'Intempéries / Pluie', icon: CloudRain },
+                { label: "Coupure d'électricité", icon: Zap },
+                { label: 'Retard transports', icon: Bus },
+                { label: "Réunion d'équipe", icon: Users },
+                { label: 'Inventaire ponctuel', icon: Package },
+                { label: 'Incident technique', icon: AlertTriangle },
+                { label: 'Journée normale sans incident', icon: CheckCircle2 }
+              ].map(({ label, icon: Icon }) => (
                 <button
-                  key={tag}
+                  key={label}
                   type="button"
                   onClick={() => {
-                    const next = noteDraft ? `${noteDraft} • ${tag}` : tag;
+                    const next = noteDraft ? `${noteDraft} • ${label}` : label;
                     setNoteDraft(next);
                     setHasUnsavedNote(true);
                   }}
-                  className="px-2 py-0.5 text-3xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition-all"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 text-3xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition-all"
                 >
-                  {tag}
+                  <Icon className="w-3 h-3 text-slate-500 dark:text-slate-400 shrink-0" />
+                  <span>{label}</span>
                 </button>
               ))}
             </div>
@@ -646,9 +647,15 @@ export const Attendance: React.FC = () => {
             <div className="flex items-center justify-between pt-1">
               <div className="text-3xs text-slate-400">
                 {hasUnsavedNote ? (
-                  <span className="text-amber-500 font-medium">Modifications non enregistrées</span>
+                  <span className="text-amber-500 font-medium inline-flex items-center gap-1">
+                    <AlertTriangle className="w-3 h-3 shrink-0" />
+                    <span>Modifications non enregistrées</span>
+                  </span>
                 ) : dailyNotes[currentNoteKey] ? (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">✓ Note enregistrée pour ce jour</span>
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium inline-flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Note enregistrée pour ce jour</span>
+                  </span>
                 ) : (
                   <span>Aucune note saisie pour ce jour</span>
                 )}

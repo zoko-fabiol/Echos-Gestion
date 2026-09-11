@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Modal } from '../ui/Modal';
 import { RhEmployee, AttendanceDetail } from '../../types/database';
-import { Check, X, Clock, AlertTriangle, Clock3, FileText, Calendar, Sparkles, AlertCircle } from 'lucide-react';
+import { Check, X, Clock, AlertTriangle, Clock3, FileText, Calendar, Sparkles, AlertCircle, Plus } from 'lucide-react';
 
 interface AttendanceDetailModalProps {
   isOpen: boolean;
@@ -359,8 +359,9 @@ export const AttendanceDetailModal: React.FC<AttendanceDetailModalProps> = ({
                     : 'border-amber-300 dark:border-amber-700/60 focus:border-amber-500'
                 }`}
               />
-              <p className="text-4xs text-amber-600 dark:text-amber-400 font-medium mt-1">
-                ⚠️ Une absence ne peut pas être marquée comme « Justifiée » sans motif ou document officiel.
+              <p className="text-4xs text-amber-600 dark:text-amber-400 font-medium mt-1 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                <span>Une absence ne peut pas être marquée comme « Justifiée » sans motif ou document officiel.</span>
               </p>
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {['Certificat médical', 'Ordre de mission', 'Événement familial', 'Dispense direction', 'Congé de maternité/paternité'].map(chip => (
@@ -368,9 +369,10 @@ export const AttendanceDetailModal: React.FC<AttendanceDetailModalProps> = ({
                     key={chip}
                     type="button"
                     onClick={() => { setJustification(chip); setError(null); }}
-                    className="text-4xs px-2 py-1 rounded-md bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 text-slate-700 dark:text-slate-300 hover:text-amber-600 hover:border-amber-400 transition-colors"
+                    className="inline-flex items-center gap-1 text-4xs px-2 py-1 rounded-md bg-white dark:bg-slate-950 border border-amber-200 dark:border-amber-800/80 text-slate-700 dark:text-slate-300 hover:text-amber-600 hover:border-amber-400 transition-colors"
                   >
-                    + {chip}
+                    <Plus className="w-2.5 h-2.5 text-amber-500" />
+                    <span>{chip}</span>
                   </button>
                 ))}
               </div>
