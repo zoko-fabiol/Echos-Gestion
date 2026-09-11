@@ -88,9 +88,11 @@ export const Salaires: React.FC = () => {
         const key = `${emp.id}_${selectedYear}-${selectedMonth}-${d}`;
         const status = attendance[key];
         
-        // Absent (2) excluding Sundays
+        // Absent (2) or Demi-journée (4) excluding Sundays
         if (status === 2 && !isSunday) {
-          absentCount++;
+          absentCount += 1;
+        } else if (status === 4 && !isSunday) {
+          absentCount += 0.5;
         }
       }
 

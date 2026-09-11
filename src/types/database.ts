@@ -137,9 +137,19 @@ export interface RhEmployee {
   dateEmbauche: string | null;
 }
 
+export interface AttendanceDetail {
+  arrivalTime?: string;       // ex: '08:15'
+  justification?: string;     // Justificatif (obligatoire pour Justifié, optionnel pour Présent / Demi-journée)
+  absenceReason?: string;     // Motif d'absence (optionnel pour Absent)
+  halfDayPeriod?: 'morning' | 'afternoon'; // Période optionnelle pour Demi-journée
+  updatedAt?: number;
+}
+
 export interface RhAppDataPayload {
   employees: RhEmployee[];
-  attendance: Record<string, number>; // key: `${empId}_${year}-${month}-${day}` -> status
+  attendance: Record<string, number>; // key: `${empId}_${year}-${month}-${day}` -> 1: Présent, 2: Absent, 4: Demi-journée, 3: Justifié
+  attendanceDetails?: Record<string, AttendanceDetail>; // key: `${empId}_${year}-${month}-${day}` -> détails
+  dailyNotes?: Record<string, string>; // key: `${site}_${year}-${month}-${day}` -> note journalière optionnelle
   payrollExtras: Record<string, { prime: number; dette: number; retenue: number }>; // key: `${empId}_${year}-${month}`
   visibleSundays: string[]; // array of Sunday date strings
 }

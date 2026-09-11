@@ -149,17 +149,26 @@ export const exportPersonnelPDF = (
 interface AttendanceFilters {
   year: number;
   month: number; // 0-indexed
+  site?: string;
 }
 
 export const exportAttendancePDF = (
   employees: RhEmployee[],
   attendance: Record<string, number>,
-  filters: AttendanceFilters
+  filters: AttendanceFilters,
+  attendanceDetails?: Record<string, any>,
+  dailyNotes?: Record<string, string>
 ): void => {
-  const { year, month } = filters;
+  const { year, month, site } = filters;
 
   // Filtrer uniquement les employés actifs
-  const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+  let activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+  if (site && site !== 'Tous') {
+    const siteEmps = activeEmployees.filter(e => e.site === site);
+    if (siteEmps.length > 0) {
+      activeEmployees = siteEmps;
+    }
+  }
 
   if (activeEmployees.length === 0) {
     showToast('Aucun employé actif à exporter.', 'warning');
@@ -168,7 +177,8 @@ export const exportAttendancePDF = (
 
   const monthName = removeAccents(MONTHS_FR[month]);
   const doc = new jsPDF({ orientation: 'landscape' }) as any;
-  const startY = addPdfHeaderRH(doc, `POINTAGE: ${monthName} ${year}`, getLogo());
+  const siteHeader = site && site !== 'Tous' ? ` - SITE ${removeAccents(site.toUpperCase())}` : '';
+  const startY = addPdfHeaderRH(doc, `POINTAGE MENSUEL: ${monthName.toUpperCase()} ${year}${siteHeader}`, getLogo());
 
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
@@ -179,13 +189,22 @@ export const exportAttendancePDF = (
   }
 
   const headers = [
-    'Nom',
+    'Employe',
     ...workDays.map(d => String(d)),
-    'Total Absences',
+    'Pres.',
+    'Abs.',
+    '1/2 J.',
+    'Just.',
   ];
 
+  const monthNotes: { date: string; employee: string; statusText: string; note: string }[] = [];
+
   const body = activeEmployees.map(emp => {
+    let totalPres = 0;
     let totalAbs = 0;
+    let totalHalf = 0;
+    let totalJust = 0;
+
     const cells: any[] = [removeAccents(`${emp.nom} ${emp.prenom}`)];
 
     workDays.forEach(d => {
@@ -209,56 +228,208 @@ export const exportAttendancePDF = (
       let status = attendance[key];
       if (status === undefined) status = emp.type === 'temporaire' ? 3 : 1;
 
-      if (status === 2) { totalAbs++; cells.push('ABS'); }
-      else if (status === 3) cells.push('J');
-      else cells.push('.');
+      const detail = attendanceDetails?.[key];
+      if (status === 2) {
+        totalAbs++;
+        cells.push('ABS');
+        const reason = detail?.absenceReason || detail?.justification;
+        if (reason && reason.trim()) {
+          monthNotes.push({
+            date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`,
+            employee: `${emp.nom} ${emp.prenom}`,
+            statusText: 'Absent',
+            note: reason.trim()
+          });
+        }
+      } else if (status === 4) {
+        totalHalf++;
+        cells.push('1/2');
+        const p = detail?.halfDayPeriod === 'afternoon' ? 'Apres-midi' : 'Matin';
+        const arr = detail?.arrivalTime ? `Heure : ${detail.arrivalTime}` : '';
+        const just = detail?.justification ? `Note : ${detail.justification}` : '';
+        const parts = [`Periode : ${p}`, arr, just].filter(Boolean);
+        if (detail?.justification || detail?.arrivalTime || detail?.halfDayPeriod) {
+          monthNotes.push({
+            date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`,
+            employee: `${emp.nom} ${emp.prenom}`,
+            statusText: `Demi-journee (${p})`,
+            note: parts.join(' | ')
+          });
+        }
+      } else if (status === 3) {
+        totalJust++;
+        cells.push('J');
+        if (detail?.justification && detail.justification.trim()) {
+          monthNotes.push({
+            date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`,
+            employee: `${emp.nom} ${emp.prenom}`,
+            statusText: 'Justifie',
+            note: detail.justification.trim()
+          });
+        }
+      } else {
+        totalPres++;
+        cells.push('P');
+        if (detail?.arrivalTime || detail?.justification) {
+          const arr = detail.arrivalTime ? `Arrivee : ${detail.arrivalTime}` : '';
+          const just = detail.justification ? `Note : ${detail.justification}` : '';
+          const parts = [arr, just].filter(Boolean);
+          if (parts.length > 0) {
+            monthNotes.push({
+              date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`,
+              employee: `${emp.nom} ${emp.prenom}`,
+              statusText: 'Present',
+              note: parts.join(' | ')
+            });
+          }
+        }
+      }
     });
 
-    // Compter toutes absences y compris dimanches (pour la colonne total)
-    let fullAbs = 0;
-    for (let d = 1; d <= daysInMonth; d++) {
-      const dateObj = new Date(year, month, d);
-      if (dateObj.getDay() === 0) continue;
-      if (emp.statut === 'renvoye' && emp.dateRenvoi) {
-        const dismissal = new Date(emp.dateRenvoi);
-        if (dateObj > dismissal) continue;
-      }
-      if (emp.dateEmbauche) {
-        const start = new Date(emp.dateEmbauche);
-        if (dateObj < start) continue;
-      }
-      const key = `${emp.id}_${year}-${month}-${d}`;
-      let status = attendance[key];
-      if (status === undefined) status = emp.type === 'temporaire' ? 3 : 1;
-      if (status === 2) fullAbs++;
-    }
-    cells.push(fullAbs);
+    cells.push(totalPres);
+    cells.push(totalAbs);
+    cells.push(totalHalf);
+    cells.push(totalJust);
     return cells;
   });
+
+  const totalCols = workDays.length + 5;
 
   doc.autoTable({
     startY,
     head: [headers],
     body,
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 2 },
-    headStyles: { fillColor: RH_GREEN, textColor: 255, fontSize: 8, cellPadding: 2 },
+    headStyles: {
+      fillColor: RH_GREEN,
+      textColor: 255,
+      fontSize: 7.5,
+      fontStyle: 'bold',
+      halign: 'center',
+      cellPadding: 2,
+    },
+    bodyStyles: {
+      fontSize: 7.5,
+      halign: 'center',
+      cellPadding: 1.5,
+    },
     columnStyles: {
-      0: { cellWidth: 40, fontStyle: 'bold', halign: 'left' },
-      [workDays.length + 1]: { fontStyle: 'bold', fillColor: [240, 253, 244], halign: 'center' },
+      0: { cellWidth: 38, halign: 'left', fontStyle: 'bold' },
+      [totalCols - 4]: { fillColor: [240, 253, 244], textColor: [22, 101, 52], fontStyle: 'bold' },
+      [totalCols - 3]: { fillColor: [254, 242, 242], textColor: [153, 27, 27], fontStyle: 'bold' },
+      [totalCols - 2]: { fillColor: [238, 242, 255], textColor: [67, 56, 202], fontStyle: 'bold' },
+      [totalCols - 1]: { fillColor: [254, 243, 199], textColor: [180, 83, 9], fontStyle: 'bold' },
     },
     didParseCell: (data: any) => {
-      if (
-        data.section === 'body' &&
-        data.column.index > 0 &&
-        data.column.index <= workDays.length &&
-        data.cell.raw === 'ABS'
-      ) {
-        data.cell.styles.textColor = [220, 53, 69];
-        data.cell.styles.fontStyle = 'bold';
+      if (data.section === 'body' && data.column.index > 0 && data.column.index <= workDays.length) {
+        const val = String(data.cell.raw);
+        if (val === 'ABS') {
+          data.cell.styles.textColor = [220, 53, 69];
+          data.cell.styles.fontStyle = 'bold';
+        } else if (val === '1/2') {
+          data.cell.styles.textColor = [79, 70, 229]; // Indigo
+          data.cell.styles.fontStyle = 'bold';
+        } else if (val === 'J') {
+          data.cell.styles.textColor = [217, 119, 6];
+          data.cell.styles.fontStyle = 'bold';
+        } else if (val === 'P') {
+          data.cell.styles.textColor = [34, 197, 94];
+        }
       }
     },
   });
+
+  // Section 1 : Récapitulative des Justificatifs, Heures et Remarques des employés
+  if (monthNotes.length > 0) {
+    let finalY = (doc as any).lastAutoTable.finalY + 8;
+    if (finalY > 165) {
+      doc.addPage();
+      finalY = 20;
+    }
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...RH_GREEN);
+    doc.text('JUSTIFICATIFS, HEURES ET REMARQUES DES EMPLOYES CE MOIS', 15, finalY);
+    finalY += 4;
+
+    const notesBody = monthNotes.map(n => [
+      n.date,
+      removeAccents(n.employee),
+      removeAccents(n.statusText),
+      removeAccents(n.note)
+    ]);
+
+    doc.autoTable({
+      startY: finalY,
+      head: [['Date', 'Employe', 'Statut', 'Heure / Motif / Justificatif']],
+      body: notesBody,
+      theme: 'grid',
+      headStyles: { fillColor: RH_GREEN, textColor: 255, fontSize: 8 },
+      styles: { fontSize: 8, cellPadding: 2 },
+      columnStyles: {
+        0: { cellWidth: 20, halign: 'center' },
+        1: { cellWidth: 48, fontStyle: 'bold' },
+        2: { cellWidth: 32, halign: 'center' },
+        3: { halign: 'left' }
+      }
+    });
+  }
+
+  // Section 2 : Récapitulative des Notes Journalières du mois
+  const monthDailyNotes: { date: string; site: string; note: string }[] = [];
+  if (dailyNotes) {
+    Object.entries(dailyNotes).forEach(([key, note]) => {
+      const lastUnderscore = key.lastIndexOf('_');
+      const noteSite = lastUnderscore !== -1 ? key.substring(0, lastUnderscore) : 'General';
+      const datePart = lastUnderscore !== -1 ? key.substring(lastUnderscore + 1) : key;
+      const [y, m, d] = datePart.split('-').map(Number);
+      if (y === year && m === month && note && note.trim()) {
+        if (!site || site === 'Tous' || noteSite === site) {
+          monthDailyNotes.push({
+            date: `${String(d).padStart(2, '0')}/${String(month + 1).padStart(2, '0')}`,
+            site: noteSite,
+            note: note.trim()
+          });
+        }
+      }
+    });
+    monthDailyNotes.sort((a, b) => a.date.localeCompare(b.date));
+  }
+
+  if (monthDailyNotes.length > 0) {
+    let dailyFinalY = (doc as any).lastAutoTable ? (doc as any).lastAutoTable.finalY + 8 : 20;
+    if (dailyFinalY > 165) {
+      doc.addPage();
+      dailyFinalY = 20;
+    }
+
+    doc.setFontSize(9.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(217, 119, 6); // Amber
+    doc.text('OBSERVATIONS ET NOTES JOURNALIERES DU SITE CE MOIS', 15, dailyFinalY);
+    dailyFinalY += 4;
+
+    const dailyBody = monthDailyNotes.map(n => [
+      n.date,
+      removeAccents(n.site),
+      removeAccents(n.note)
+    ]);
+
+    doc.autoTable({
+      startY: dailyFinalY,
+      head: [['Date', 'Site', 'Observation / Remarque']],
+      body: dailyBody,
+      theme: 'grid',
+      headStyles: { fillColor: [217, 119, 6], textColor: 255, fontSize: 8 },
+      styles: { fontSize: 8, cellPadding: 2.5 },
+      columnStyles: {
+        0: { cellWidth: 20, halign: 'center' },
+        1: { cellWidth: 35, fontStyle: 'bold' },
+        2: { halign: 'left' }
+      }
+    });
+  }
 
   const monthNum = String(month + 1).padStart(2, '0');
   doc.save(`echos_pointage_${year}-${monthNum}_${getExportFileSuffix()}.pdf`);
@@ -266,95 +437,237 @@ export const exportAttendancePDF = (
 };
 
 // ----------------------------------------------------------------
-// 3. PRÉSENCE DU JOUR PDF
+// 3. PRÉSENCE DU JOUR PDF (DESIGN MODERNE AVEC KPI & DÉTAILS)
 // ----------------------------------------------------------------
 export const exportAttendanceTodayPDF = (
   employees: RhEmployee[],
-  attendance: Record<string, number>
+  attendance: Record<string, number>,
+  attendanceDetails?: Record<string, any>,
+  dailyNotes?: Record<string, string>,
+  options?: { site?: string; day?: number; month?: number; year?: number }
 ): void => {
-  // Filtrer uniquement les employés actifs
-  const activeEmployees = employees.filter(e => e.statut !== 'renvoye');
-
-  if (activeEmployees.length === 0) {
-    showToast('Aucun employé actif à exporter.', 'warning');
-    return;
-  }
-
   const now = new Date();
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const day = now.getDate();
-  const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const year = options?.year ?? now.getFullYear();
+  const month = options?.month ?? now.getMonth();
+  const day = options?.day ?? now.getDate();
+  const siteFilter = options?.site;
 
+  const targetDate = new Date(year, month, day);
   const titleDate = removeAccents(
-    now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    targetDate.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
   );
 
   const doc = new jsPDF() as any;
-  const startY = addPdfHeaderRH(doc, `PRESENCE DU JOUR - ${titleDate}`, getLogo());
+  const siteHeader = siteFilter && siteFilter !== 'Tous' ? ` - SITE ${removeAccents(siteFilter.toUpperCase())}` : '';
+  const startY = addPdfHeaderRH(doc, `PRESENCE DU JOUR - ${titleDate.toUpperCase()}${siteHeader}`, getLogo());
 
   const todayObj = new Date(year, month, day);
   todayObj.setHours(0, 0, 0, 0);
 
-  const statusStyles: Record<string, { color: number[]; style: string }> = {
-    Present: { color: [34, 197, 94], style: 'bold' },
-    Absent: { color: [220, 53, 69], style: 'bold' },
-    Justifie: { color: [255, 193, 7], style: 'bold' },
-    'Fin Contrat': { color: [156, 163, 175], style: 'italic' },
-    'Pas encore embauche': { color: [156, 163, 175], style: 'italic' },
-  };
+  // Filtrer uniquement les employés actifs (et par site si spécifié)
+  let activeEmployees = employees.filter(e => e.statut !== 'renvoye');
+  if (siteFilter && siteFilter !== 'Tous') {
+    const siteEmps = activeEmployees.filter(e => e.site === siteFilter);
+    if (siteEmps.length > 0) {
+      activeEmployees = siteEmps;
+    }
+  }
+
+  if (activeEmployees.length === 0) {
+    showToast('Aucun employé actif à exporter pour cette sélection.', 'warning');
+    return;
+  }
+
+  // Calcul des statistiques de synthèse pour les KPI
+  let countPresent = 0;
+  let countAbsent = 0;
+  let countHalfDay = 0;
+  let countJustified = 0;
 
   const body = activeEmployees.map(emp => {
     const nomComplet = removeAccents(`${emp.nom} ${emp.prenom}`);
+    const siteContrat = `${emp.site || 'Site Principal'} (${emp.type === 'permanent' ? 'Permanent' : 'Temporaire'})`;
 
     if (emp.statut === 'renvoye' && emp.dateRenvoi) {
       const dismissal = new Date(emp.dateRenvoi);
       dismissal.setHours(0, 0, 0, 0);
-      if (todayObj > dismissal) return [nomComplet, 'Fin Contrat'];
+      if (todayObj > dismissal) return [nomComplet, siteContrat, 'Fin Contrat', '—', '—'];
     }
 
     if (emp.dateEmbauche) {
       const start = new Date(emp.dateEmbauche);
       start.setHours(0, 0, 0, 0);
-      if (todayObj < start) return [nomComplet, 'Pas encore embauche'];
+      if (todayObj < start) return [nomComplet, siteContrat, 'Pas encore embauche', '—', '—'];
     }
 
     const key = `${emp.id}_${year}-${month}-${day}`;
     let status = attendance[key];
     if (status === undefined) status = emp.type === 'temporaire' ? 3 : 1;
 
+    const detail = attendanceDetails?.[key];
+
     let label = 'Present';
-    if (status === 2) label = 'Absent';
-    else if (status === 3) label = 'Justifie';
-    return [nomComplet, label];
+    let heureArrivee = detail?.arrivalTime ? `${detail.arrivalTime}` : '—';
+    let motif = '—';
+
+    if (status === 1) {
+      label = 'Present';
+      countPresent++;
+      motif = detail?.justification || '—';
+    } else if (status === 2) {
+      label = 'Absent';
+      countAbsent++;
+      motif = detail?.absenceReason || detail?.justification || 'Non specifie';
+    } else if (status === 4) {
+      label = 'Demi-journee';
+      countHalfDay++;
+      const p = detail?.halfDayPeriod === 'afternoon' ? 'Apres-midi' : 'Matin';
+      const arr = detail?.arrivalTime ? `Heure: ${detail.arrivalTime}` : '';
+      const not = detail?.justification ? `Note: ${detail.justification}` : '';
+      motif = [p ? `[${p}]` : '', arr, not].filter(Boolean).join(' - ') || `Tranche : ${p}`;
+      if (detail?.arrivalTime) heureArrivee = detail.arrivalTime;
+    } else if (status === 3) {
+      label = 'Justifie';
+      countJustified++;
+      motif = detail?.justification || 'Absence justifiee';
+    }
+
+    return [
+      nomComplet,
+      siteContrat,
+      label,
+      heureArrivee,
+      removeAccents(motif)
+    ];
   });
 
+  const totalActifs = activeEmployees.length;
+  const tauxPresence = totalActifs > 0 ? Math.round(((countPresent + countHalfDay * 0.5) / totalActifs) * 100) : 0;
+
+  // --- CARTE DE SYNTHÈSE KPI EN HAUT DU RAPPORT ---
+  let kpiY = startY;
+  const cardW = 34;
+  const cardH = 14;
+  const gap = 3.5;
+  const leftStart = 15;
+
+  const kpis = [
+    { label: 'EFFECTIF TOTAL', val: `${totalActifs}`, color: [70, 80, 95] },
+    { label: 'PRESENTS', val: `${countPresent}`, color: [34, 197, 94] },
+    { label: 'DEMI-JOURNEES', val: `${countHalfDay}`, color: [99, 102, 241] },
+    { label: 'ABSENTS', val: `${countAbsent}`, color: [220, 53, 69] },
+    { label: 'JUSTIFIES', val: `${countJustified}`, color: [217, 119, 6] },
+  ];
+
+  kpis.forEach((kpi, idx) => {
+    const x = leftStart + idx * (cardW + gap);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(...(kpi.color as [number, number, number]));
+    doc.setLineWidth(0.5);
+    doc.roundedRect(x, kpiY, cardW, cardH, 2, 2, 'FD');
+
+    doc.setFontSize(6.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(120, 130, 140);
+    doc.text(kpi.label, x + cardW / 2, kpiY + 4.5, { align: 'center' });
+
+    doc.setFontSize(11);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(...(kpi.color as [number, number, number]));
+    doc.text(kpi.val, x + cardW / 2, kpiY + 11, { align: 'center' });
+  });
+
+  const tableStartY = kpiY + cardH + 7;
+
+  // Styles par statut
+  const statusColors: Record<string, [number, number, number]> = {
+    Present: [34, 197, 94],
+    Absent: [220, 53, 69],
+    'Demi-journee': [99, 102, 241],
+    Justifie: [217, 119, 6],
+    'Fin Contrat': [156, 163, 175],
+    'Pas encore embauche': [156, 163, 175],
+  };
+
   doc.autoTable({
-    startY,
-    head: [['Employe', 'Statut']],
+    startY: tableStartY,
+    head: [['Employe', 'Site & Type', 'Statut', 'Heure Arrivee', 'Motif / Justificatif / Note']],
     body,
     theme: 'grid',
-    headStyles: { fillColor: RH_GREEN, textColor: 255, fontSize: 11, cellPadding: 5 },
-    bodyStyles: { cellPadding: 4, fontSize: 10 },
-    alternateRowStyles: { fillColor: [240, 253, 244] },
+    headStyles: { fillColor: RH_GREEN, textColor: 255, fontSize: 9, cellPadding: 3.5, fontStyle: 'bold' },
+    bodyStyles: { cellPadding: 3, fontSize: 8.5 },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
     columnStyles: {
-      0: { cellWidth: 100, halign: 'left' },
-      1: { cellWidth: 50, halign: 'center' },
+      0: { cellWidth: 50, fontStyle: 'bold' },
+      1: { cellWidth: 42, fontSize: 7.5, textColor: [100, 110, 120] },
+      2: { cellWidth: 28, halign: 'center', fontStyle: 'bold' },
+      3: { cellWidth: 24, halign: 'center', fontStyle: 'bold' },
+      4: { halign: 'left', fontSize: 8 },
     },
     didParseCell: (data: any) => {
-      if (data.section === 'body' && data.column.index === 1) {
+      if (data.section === 'body' && data.column.index === 2) {
         const val = String(data.cell.raw);
-        const s = statusStyles[val];
-        if (s) {
-          data.cell.styles.textColor = s.color;
-          data.cell.styles.fontStyle = s.style;
+        const col = statusColors[val];
+        if (col) {
+          data.cell.styles.textColor = col;
+          data.cell.styles.fontStyle = 'bold';
         }
       }
     },
   });
 
+  // Section Note Journalière éventuelle pour ce jour
+  const dateKey = `${year}-${month}-${day}`;
+  const foundNotes: { site: string; note: string }[] = [];
+
+  if (dailyNotes) {
+    Object.entries(dailyNotes).forEach(([k, text]) => {
+      if (k.endsWith(`_${dateKey}`) && text && text.trim()) {
+        const lastUnderscore = k.lastIndexOf('_');
+        const noteSite = lastUnderscore !== -1 ? k.substring(0, lastUnderscore) : 'General';
+        if (!siteFilter || siteFilter === 'Tous' || noteSite === siteFilter) {
+          foundNotes.push({ site: noteSite, note: text.trim() });
+        }
+      }
+    });
+  }
+
+  if (foundNotes.length > 0) {
+    let noteY = (doc as any).lastAutoTable ? (doc as any).lastAutoTable.finalY + 8 : 220;
+    
+    // Assembler le texte des observations
+    const fullNoteText = foundNotes.map(n => 
+      foundNotes.length > 1 ? `[${n.site}] ${n.note}` : n.note
+    ).join('\n');
+
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'normal');
+    const splitLines = doc.splitTextToSize(removeAccents(fullNoteText), 170);
+    const boxHeight = Math.max(16, splitLines.length * 4.5 + 9);
+
+    if (noteY + boxHeight > 280) {
+      doc.addPage();
+      noteY = 20;
+    }
+
+    doc.setFillColor(254, 243, 199); // Amber 100
+    doc.setDrawColor(245, 158, 11);  // Amber 500
+    doc.setLineWidth(0.3);
+    doc.roundedRect(15, noteY, 180, boxHeight, 2, 2, 'FD');
+
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(180, 83, 9); // Amber 700
+    doc.text('OBSERVATION / NOTE JOURNALIERE DU JOUR :', 19, noteY + 5.5);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(40, 40, 40);
+    doc.text(splitLines, 19, noteY + 10.5);
+  }
+
   doc.save(`echos_presence_${getExportFileSuffix()}.pdf`);
-  showToast('Présence du jour exportée en PDF !', 'success');
+  showToast('Feuille de présence du jour exportée en PDF !', 'success');
 };
 
 // ----------------------------------------------------------------

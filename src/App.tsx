@@ -144,57 +144,72 @@ const AppContent: React.FC = () => {
           else exportRawMaterialPDF();
         }
       } else if (action === 'generateCustomReportPDF') {
-        const { title, subtitle, sections } = args;
-        const doc = new jsPDF() as any;
-        const startY = addPDFHeader(doc, title.toUpperCase(), subtitle);
-        let currentY = startY;
+        try {
+          const { title = "DOCUMENT", subtitle = "", sections = [] } = args || {};
+          const doc = new jsPDF() as any;
+          const safeHeaderTitle = String(title || "DOCUMENT").toUpperCase();
+          const startY = addPDFHeader(doc, safeHeaderTitle, subtitle || undefined);
+          let currentY = startY;
 
-        sections.forEach((sec: any) => {
-          if (currentY > 260) {
-            doc.addPage();
-            currentY = 20;
-          }
+          const sectionsList = Array.isArray(sections) ? sections : [];
+          sectionsList.forEach((sec: any) => {
+            if (!sec) return;
+            if (currentY > 260) {
+              doc.addPage();
+              currentY = 20;
+            }
 
-          doc.setFontSize(11);
-          doc.setFont('helvetica', 'bold');
-          doc.setTextColor(31, 122, 62);
-          doc.text(sec.sectionTitle, 15, currentY);
-          currentY += 6;
+            const secTitle = sec.sectionTitle || sec.title || sec.heading || '';
+            if (secTitle) {
+              doc.setFontSize(11);
+              doc.setFont('helvetica', 'bold');
+              doc.setTextColor(31, 122, 62);
+              doc.text(String(secTitle), 15, currentY);
+              currentY += 6;
+            }
 
-          if (sec.content) {
-            doc.setFontSize(8.5);
-            doc.setFont('helvetica', 'normal');
-            doc.setTextColor(50, 50, 50);
-            
-            const splitText = doc.splitTextToSize(sec.content, 180);
-            splitText.forEach((line: string) => {
-              if (currentY > 275) {
-                doc.addPage();
-                currentY = 20;
-              }
-              doc.text(line, 15, currentY);
-              currentY += 4.5;
-            });
-            currentY += 5;
-          }
+            if (sec.content) {
+              doc.setFontSize(8.5);
+              doc.setFont('helvetica', 'normal');
+              doc.setTextColor(50, 50, 50);
+              
+              const splitText = doc.splitTextToSize(String(sec.content), 180);
+              splitText.forEach((line: string) => {
+                if (currentY > 275) {
+                  doc.addPage();
+                  currentY = 20;
+                }
+                doc.text(line, 15, currentY);
+                currentY += 4.5;
+              });
+              currentY += 5;
+            }
 
-          if (sec.table && sec.table.body) {
-            doc.autoTable({
-              startY: currentY,
-              head: sec.table.head ? [sec.table.head] : undefined,
-              body: sec.table.body,
-              theme: 'grid',
-              headStyles: tableHeadStyles,
-              styles: { fontSize: 8, cellPadding: 2 },
-              margin: { left: 15, right: 15 }
-            });
-            currentY = (doc as any).lastAutoTable.finalY + 8;
-          }
-        });
+            if (sec.table && Array.isArray(sec.table.body) && sec.table.body.length > 0) {
+              doc.autoTable({
+                startY: currentY,
+                head: Array.isArray(sec.table.head) ? [sec.table.head] : undefined,
+                body: sec.table.body,
+                theme: 'grid',
+                headStyles: tableHeadStyles,
+                styles: { fontSize: 8, cellPadding: 2 },
+                margin: { left: 15, right: 15 }
+              });
+              currentY = (doc as any).lastAutoTable?.finalY ? (doc as any).lastAutoTable.finalY + 8 : currentY + 15;
+            }
+          });
 
-        addPDFFooter(doc);
-        const fileName = `${title.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.pdf`;
-        doc.save(fileName);
+          addPDFFooter(doc);
+          const safeFileName = String(title || 'Document')
+            .replace(/[/\\?%*:|"<>]/g, '_')
+            .replace(/\s+/g, '_');
+          const fileName = `${safeFileName}_${new Date().toISOString().split('T')[0]}.pdf`;
+          doc.save(fileName);
+          showToast(`Document PDF "${title}" téléchargé avec succès !`, 'success');
+        } catch (err: any) {
+          console.error('[PDF Generator] Erreur lors de la création du document :', err);
+          showToast(`Erreur lors de la génération du PDF : ${err?.message || 'Format invalide'}`, 'error');
+        }
       } else if (action === 'mergeBackupData') {
         const backup = (window as any).tempUploadedBackupData;
         const targetTables: string[] = args?.targetTables || ['all'];
@@ -320,6 +335,8 @@ const AppContent: React.FC = () => {
               const updatedRHValue = {
                 employees: cleanEmployees,
                 attendance: backupRH.attendance || localRH?.attendance || {},
+                attendanceDetails: backupRH.attendanceDetails || localRH?.attendanceDetails || {},
+                dailyNotes: backupRH.dailyNotes || localRH?.dailyNotes || {},
                 payrollExtras: backupRH.payrollExtras || localRH?.payrollExtras || {},
                 visibleSundays: backupRH.visibleSundays || localRH?.visibleSundays || []
               };

@@ -15,22 +15,84 @@ import {
 
 let cachedApiKey: string | null = null;
 
+export const getMistralApiKey = (): string | null => {
+  return cachedApiKey || (typeof window !== 'undefined' ? localStorage.getItem('mistral_api_key') : null);
+};
+
+export const setMistralApiKey = async (apiKey: string): Promise<void> => {
+  const cleanKey = apiKey.trim();
+  cachedApiKey = cleanKey;
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('mistral_api_key', cleanKey);
+  }
+  try {
+    await setDoc(doc(firestore, 'config', 'mistral'), { apiKey: cleanKey, updatedAt: Date.now() }, { merge: true });
+  } catch (e) {
+    console.warn('[IA Copilot] Could not sync mistral key to config/mistral:', e);
+  }
+  try {
+    await setDoc(doc(firestore, 'appSettings', 'mistral_api_key'), { key: 'mistral_api_key', value: cleanKey, timestamp: Date.now() }, { merge: true });
+  } catch (e) {
+    console.warn('[IA Copilot] Could not sync mistral key to appSettings:', e);
+  }
+};
+
 /**
- * Charge la clé API Mistral depuis Firestore en arrière-plan
+ * Charge la clé API Mistral depuis le stockage local ou Firestore
  */
 export const initializeMistral = async (): Promise<boolean> => {
   try {
-    const docRef = doc(firestore, 'config', 'mistral');
-    const docSnap = await getDoc(docRef);
-    
-    if (docSnap.exists()) {
-      cachedApiKey = docSnap.data().apiKey;
-      console.log('[IA Copilot] Initialisé avec succès.');
-      return true;
-    } else {
-      console.warn("[IA Copilot] Aucune configuration apiKey trouvée dans config/mistral.");
-      return false;
+    // 1. Recherche prioritaire dans Firestore config/mistral
+    try {
+      const docRef = doc(firestore, 'config', 'mistral');
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists() && docSnap.data()?.apiKey) {
+        const key = docSnap.data().apiKey.trim();
+        cachedApiKey = key;
+        if (typeof window !== 'undefined' && key) {
+          localStorage.setItem('mistral_api_key', key);
+        }
+        console.log('[IA Copilot] Initialisé avec succès depuis config/mistral.');
+        return true;
+      }
+    } catch (e) {
+      console.warn('[IA Copilot] Firestore config/mistral non accessible :', e);
     }
+
+    // 2. Recherche dans appSettings/mistral_api_key
+    try {
+      const appSettingsSnap = await getDoc(doc(firestore, 'appSettings', 'mistral_api_key'));
+      if (appSettingsSnap.exists()) {
+        const val = appSettingsSnap.data()?.value;
+        if (val && typeof val === 'string') {
+          const key = val.trim();
+          cachedApiKey = key;
+          if (typeof window !== 'undefined' && key) {
+            localStorage.setItem('mistral_api_key', key);
+          }
+          console.log('[IA Copilot] Initialisé avec succès depuis appSettings/mistral_api_key.');
+          return true;
+        }
+      }
+    } catch (e) {
+      console.warn('[IA Copilot] Firestore appSettings/mistral_api_key non accessible :', e);
+    }
+
+    // 3. Repli sur le cache local (localStorage ou mémoire)
+    if (typeof window !== 'undefined') {
+      const localKey = localStorage.getItem('mistral_api_key');
+      if (localKey && localKey.trim()) {
+        cachedApiKey = localKey.trim();
+        return true;
+      }
+    }
+
+    // 4. Clé de secours par défaut du projet
+    cachedApiKey = 'cmE1lU6P7CMthoJHNfrXcZb1Z6OnNtRW';
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('mistral_api_key', cachedApiKey);
+    }
+    return true;
   } catch (error) {
     console.error("[IA Copilot] Erreur d'initialisation de la clé :", error);
     return false;
@@ -225,7 +287,7 @@ const tools = [
     type: "function" as const,
     function: {
       name: "generateCustomReportPDF",
-      description: "Génère un rapport PDF sur mesure mis en page de manière professionnelle avec un titre, un sous-titre et des sections textuelles ou des tableaux à partir des données analysées par l'IA.",
+      description: "Génère et télécharge directement un document PDF professionnel complet et mis en page (demande de crédit/prêt, lettre administrative, demande de congé/acompte, attestation, convention, rapport d'analyse, synthèse) avec titre, sous-titre, sections textuelles et tableaux optionnels.",
       parameters: {
         type: "object",
         properties: {
@@ -1279,6 +1341,75 @@ export interface AskMistralResult {
 }
 
 /**
+ * Effectue un appel à l'API Chat Completions de Mistral avec bascule automatique de modèle
+ * si le modèle demandé rencontre une limite de débit (429) ou n'est pas disponible dans le forfait (403).
+ */
+async function callMistralChatCompletion(
+  bodyPayload: { model: string; messages: any[]; tools?: any[]; tool_choice?: string },
+  apiKey: string
+): Promise<any> {
+  const isVision = bodyPayload.messages.some(m => Array.isArray(m.content));
+  const modelsToTry = isVision
+    ? ['pixtral-12b-2409', 'open-mistral-nemo']
+    : ['open-mistral-nemo', 'codestral-latest', 'open-mistral-7b'];
+
+  let lastError: any = null;
+
+  for (const currentModel of modelsToTry) {
+    try {
+      const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${apiKey}`
+        },
+        body: JSON.stringify({
+          ...bodyPayload,
+          model: currentModel
+        })
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        const errMsg = errorData?.message || `Erreur serveur Mistral (Status ${response.status})`;
+
+        const isRecoverableError = 
+          errMsg.toLowerCase().includes('rate limit') ||
+          errMsg.toLowerCase().includes('subscription tier') ||
+          errMsg.toLowerCase().includes('not available in your subscription') ||
+          errMsg.toLowerCase().includes('model_not_found') ||
+          response.status === 429 ||
+          response.status === 403;
+
+        if (isRecoverableError) {
+          console.warn(`[IA Copilot] Modèle '${currentModel}' temporairement indisponible (${errMsg}). Repli automatique vers le modèle suivant...`);
+          lastError = new Error(errMsg);
+          await new Promise(r => setTimeout(r, 400));
+          continue;
+        }
+
+        throw new Error(errMsg);
+      }
+
+      return await response.json();
+    } catch (err: any) {
+      if (
+        err?.message?.toLowerCase().includes('rate limit') ||
+        err?.message?.toLowerCase().includes('subscription tier') ||
+        err?.message?.toLowerCase().includes('not available in your subscription')
+      ) {
+        lastError = err;
+        await new Promise(r => setTimeout(r, 400));
+        continue;
+      }
+      throw err;
+    }
+  }
+
+  throw lastError || new Error("Aucun modèle Mistral compatible disponible pour cette clé API.");
+}
+
+/**
  * Envoie un message à Mistral AI et gère les appels d'outils et la vision (images)
  */
 export const askMistral = async (
@@ -1345,6 +1476,19 @@ RÈGLE N°5 — ANALYSE FINANCIÈRE ET RAPPORTS STRATÉGIQUES :
   3. Calcule le Résultat Net estimé (Chiffre d'Affaires - Dépenses).
   4. Synthétise la réponse sous forme de conseils et points clés clairs et structurés.
 
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+RÈGLE N°6 — GÉNÉRATION DIRECTE DE DOCUMENTS OFFICIELS ET RAPPORTS PDF ('generateCustomReportPDF') :
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+- Tu DISPOSES DU POUVOIR RÉEL ET NATIF DE GÉNÉRER ET TÉLÉCHARGER DES FICHIERS PDF grâce à ton outil 'generateCustomReportPDF' !
+- Tu NE DOIS JAMAIS dire "Je ne peux pas générer de document PDF", "Je ne peux pas créer de fichier" ni renvoyer l'utilisateur vers Word ou Google Docs !
+- Dès que l'utilisateur te demande de générer un PDF, de créer ou rédiger un document officiel (demande de crédit, demande de prêt, acompte, demande de congé, attestation de travail, lettre administrative, contrat, bilan PDF, synthèse PDF, rapport sur mesure) :
+  1. Appelle SYSTÉMATIQUEMENT ET OBLIGATOIREMENT l'outil 'generateCustomReportPDF'.
+  2. Structure l'appel avec des arguments complets :
+     - 'title' : Le titre officiel en majuscules (ex: "DEMANDE DE CRÉDIT", "DEMANDE DE PRÊT PERSONNEL", "LETTRE DE DEMANDE D'ACOMPTE").
+     - 'subtitle' : Le sous-titre contextualisé (ex: "Bénéficiaire : Dami Celestine — Montant : 20 000 FCFA — Échéance : 4 mois").
+     - 'sections' : Découpe le document en sections formelles et structurées (ex: Objet, Motifs de la demande, Modalités de remboursement, Échéancier de paiement avec tableau si pertinent, Engagements, Signature). Respecte scrupuleusement les consignes de l'utilisateur (ex: si l'utilisateur demande de ne pas mentionner le salaire, n'inclus aucune mention de salaire).
+  3. Dans ta réponse textuelle, confirme avec enthousiasme et professionnalisme que le document PDF officiel a été généré et qu'il est prêt au téléchargement.
+
 CONTEXTE TEMPOREL :
 - Aujourd'hui nous sommes le : ${currentDateStr}.
 - L'heure actuelle est : ${currentTimeStr}.`
@@ -1364,36 +1508,33 @@ CONTEXTE TEMPOREL :
     { role: 'user' as const, content: userContent }
   ];
 
-  // Si on envoie une image, on utilise le modèle pixtral-12b-2409 pour de meilleures performances vision, sinon mistral-large-latest
-  const modelToUse = imageBase64 ? 'pixtral-12b-2409' : 'mistral-large-latest';
+  // Modèle par défaut : open-mistral-nemo (128k contexte, quota généreux 188 req/min, supporte nativement les outils et le français) ou pixtral-12b-2409 si image
+  const modelToUse = imageBase64 ? 'pixtral-12b-2409' : 'open-mistral-nemo';
+
+  // Détection proactive d'une demande de génération de document / PDF / attestation / rapport
+  const isDocRequest = 
+    /\b(pdf|document|attestation|demande|lettre|rapport|contrat|fiche)\b/i.test(userMessage) &&
+    /\b(pdf|g[eé]n[eè]re|fais|fait|cr[eé][eé]|t[eé]l[eé]charge|r[eé]dige|imprime|exporte)\b/i.test(userMessage);
+
+  const initialToolChoice = isDocRequest ? 'any' : 'auto';
 
   try {
-    const response = await fetch('https://api.mistral.ai/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${cachedApiKey}`
-      },
-      body: JSON.stringify({
-        model: modelToUse,
-        messages: messages,
-        tools: tools,
-        tool_choice: 'auto'
-      })
-    });
+    const data = await callMistralChatCompletion({
+      model: modelToUse,
+      messages: messages,
+      tools: tools,
+      tool_choice: initialToolChoice
+    }, cachedApiKey);
 
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(errorData?.message || `Erreur serveur Mistral (Status ${response.status})`);
-    }
-
-    const data = await response.json();
     const message = data?.choices?.[0]?.message;
     let lastActionTriggered: { name: string; args: any } | undefined = undefined;
 
     // Si Mistral a besoin d'exécuter un ou plusieurs outils
     if (message?.tool_calls && message.tool_calls.length > 0) {
       const toolMessages = [];
+      const isDocGenerationCall = message.tool_calls.some((tc: any) => 
+        tc.function.name === 'generateCustomReportPDF' || tc.function.name === 'triggerExport'
+      );
 
       for (const toolCall of message.tool_calls) {
         const name = toolCall.function.name;
@@ -1418,7 +1559,7 @@ CONTEXTE TEMPOREL :
         tool_calls: message.tool_calls
       };
 
-      // --- Boucle multi-tours : jusqu'à 6 appels d'outils enchaînés ---
+      // --- Boucle multi-tours : jusqu'à 4 appels d'outils enchaînés ---
       let loopMessages = [
         systemPrompt,
         ...history,
@@ -1427,33 +1568,24 @@ CONTEXTE TEMPOREL :
         ...toolMessages
       ];
 
-      let finalContent = "L'action a été réalisée avec succès.";
+      let finalContent = "";
 
-      for (let iteration = 0; iteration < 6; iteration++) {
-        const followUpResponse = await fetch('https://api.mistral.ai/v1/chat/completions', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${cachedApiKey}`
-          },
-          body: JSON.stringify({
-            model: 'mistral-large-latest',
-            messages: loopMessages,
-            tools: tools,
-            tool_choice: 'auto'
-          })
-        });
+      // Si un document PDF vient d'être généré, pas besoin d'appels d'outils supplémentaires : on demande le texte final
+      const followUpTools = isDocGenerationCall ? undefined : tools;
+      const followUpToolChoice = isDocGenerationCall ? undefined : 'auto';
 
-        if (!followUpResponse.ok) {
-          const followUpError = await followUpResponse.json().catch(() => ({}));
-          throw new Error(followUpError?.message || `Erreur lors du suivi de l'IA (Status ${followUpResponse.status})`);
-        }
+      for (let iteration = 0; iteration < 4; iteration++) {
+        const followUpData = await callMistralChatCompletion({
+          model: modelToUse,
+          messages: loopMessages,
+          tools: followUpTools,
+          tool_choice: followUpToolChoice
+        }, cachedApiKey);
 
-        const followUpData = await followUpResponse.json();
         const followUpMessage = followUpData?.choices?.[0]?.message;
 
         // Si le modèle veut encore appeler des outils, on les exécute et on continue
-        if (followUpMessage?.tool_calls && followUpMessage.tool_calls.length > 0) {
+        if (followUpMessage?.tool_calls && followUpMessage.tool_calls.length > 0 && !isDocGenerationCall) {
           const nextToolMessages = [];
           for (const toolCall of followUpMessage.tool_calls) {
             const name = toolCall.function.name;
@@ -1477,7 +1609,6 @@ CONTEXTE TEMPOREL :
             { role: 'assistant' as const, content: followUpMessage.content || null, tool_calls: followUpMessage.tool_calls },
             ...nextToolMessages
           ];
-          // Continuer la boucle pour donner la réponse finale à Mistral
           continue;
         }
 
@@ -1486,10 +1617,22 @@ CONTEXTE TEMPOREL :
         break;
       }
 
-      return { content: finalContent, actionTriggered: lastActionTriggered };
+      // Si le document PDF a été généré, garantir un message clair si le modèle a renvoyé un texte vide
+      if (lastActionTriggered?.name === 'generateCustomReportPDF') {
+        const docTitle = lastActionTriggered.args?.title || "Document officiel";
+        if (!finalContent || finalContent.trim() === '') {
+          finalContent = `Votre document PDF **${docTitle}** a été généré avec succès avec l'en-tête officiel de l'entreprise.\n\nVous pouvez le télécharger ou l'imprimer directement ci-dessous.`;
+        }
+      }
+
+      return { content: finalContent || "L'action a été réalisée avec succès.", actionTriggered: lastActionTriggered };
     }
 
-    return { content: message?.content || "Désolé, je n'ai pas pu formuler de réponse." };
+    let finalContent = message?.content || "";
+    if (!finalContent.trim()) {
+      finalContent = "Désolé, je n'ai pas pu formuler de réponse.";
+    }
+    return { content: finalContent };
   } catch (error: any) {
     console.error('[IA Copilot] Erreur d\'appel API :', error);
     throw new Error(error?.message || "Erreur de connexion avec l'IA.");

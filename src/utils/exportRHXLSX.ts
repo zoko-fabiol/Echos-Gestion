@@ -321,7 +321,8 @@ export const exportPersonnelXLSX = (
 export const exportAttendanceXLSX = (
   employees: RhEmployee[],
   attendance: Record<string, number>,
-  filters: { year: number; month: number }
+  filters: { year: number; month: number },
+  attendanceDetails?: Record<string, any>
 ): void => {
   const { year, month } = filters;
 
@@ -339,7 +340,12 @@ export const exportAttendanceXLSX = (
     if (new Date(year, month, d).getDay() !== 0) workDays.push(d);
   }
 
-  const nCols = workDays.length + 3;
+  const INDIGO_BG = 'E8EAF6';
+  const INDIGO_FG = '3949AB';
+  const AMBER_BG = 'FEF3C7';
+  const AMBER_FG = 'D97706';
+
+  const nCols = workDays.length + 5; // Nom + Jours + 4 colonnes totaux
   const monthName = removeAccents(MONTHS_FR[month]);
 
   const ws: any = {};
@@ -387,6 +393,14 @@ export const exportAttendanceXLSX = (
   });
   // Totaux
   ws[utils.encode_cell({ r, c: workDays.length + 1 })] = {
+    v: 'Présences',
+    t: 's',
+    s: {
+      ...colHeaderStyle('center'),
+      fill: { fgColor: { rgb: '1E8449' } },
+    },
+  };
+  ws[utils.encode_cell({ r, c: workDays.length + 2 })] = {
     v: 'Absences',
     t: 's',
     s: {
@@ -394,12 +408,20 @@ export const exportAttendanceXLSX = (
       fill: { fgColor: { rgb: 'A93226' } },
     },
   };
-  ws[utils.encode_cell({ r, c: workDays.length + 2 })] = {
-    v: 'Jours Travaillés',
+  ws[utils.encode_cell({ r, c: workDays.length + 3 })] = {
+    v: '1/2 Jour.',
     t: 's',
     s: {
       ...colHeaderStyle('center'),
-      fill: { fgColor: { rgb: '1A5276' } },
+      fill: { fgColor: { rgb: '3949AB' } },
+    },
+  };
+  ws[utils.encode_cell({ r, c: workDays.length + 4 })] = {
+    v: 'Justifiés',
+    t: 's',
+    s: {
+      ...colHeaderStyle('center'),
+      fill: { fgColor: { rgb: 'D97706' } },
     },
   };
   r++;
@@ -409,6 +431,8 @@ export const exportAttendanceXLSX = (
     const even = rowIdx % 2 === 0;
     let totalAbs = 0;
     let totalPresent = 0;
+    let totalHalf = 0;
+    let totalJust = 0;
 
     // Nom
     const isRenvoye = emp.statut === 'renvoye';
@@ -466,10 +490,16 @@ export const exportAttendanceXLSX = (
           cellBg = RED_BG;
           cellFg = RED_FG;
           totalAbs++;
+        } else if (status === 4) {
+          displayVal = '½';
+          cellBg = INDIGO_BG;
+          cellFg = INDIGO_FG;
+          totalHalf++;
         } else if (status === 3) {
           displayVal = 'J';
-          cellBg = BLUE_BG;
-          cellFg = BLUE_FG;
+          cellBg = AMBER_BG;
+          cellFg = AMBER_FG;
+          totalJust++;
         } else {
           displayVal = 'P';
           cellBg = even ? ACCENT : GREY_BG;
@@ -482,7 +512,7 @@ export const exportAttendanceXLSX = (
         v: displayVal,
         t: 's',
         s: {
-          font: { bold: displayVal === 'ABS', color: { rgb: cellFg }, sz: 8, name: 'Calibri' },
+          font: { bold: displayVal === 'ABS' || displayVal === '½' || displayVal === 'J', color: { rgb: cellFg }, sz: 8, name: 'Calibri' },
           fill: { fgColor: { rgb: cellBg } },
           alignment: { horizontal: 'center', vertical: 'center' },
           border: {
@@ -495,13 +525,13 @@ export const exportAttendanceXLSX = (
       };
     });
 
-    // Colonne Absences
+    // Colonne Présences
     ws[utils.encode_cell({ r, c: workDays.length + 1 })] = {
-      v: totalAbs,
+      v: totalPresent,
       t: 'n',
       s: {
-        font: { bold: totalAbs > 0, color: { rgb: totalAbs > 0 ? RED_FG : DARK }, sz: 9, name: 'Calibri' },
-        fill: { fgColor: { rgb: totalAbs > 0 ? RED_BG : (even ? ACCENT : GREY_BG) } },
+        font: { bold: true, color: { rgb: '1E8449' }, sz: 9, name: 'Calibri' },
+        fill: { fgColor: { rgb: even ? ACCENT : GREY_BG } },
         alignment: { horizontal: 'center', vertical: 'center' },
         border: {
           top:    { style: 'hair', color: { rgb: 'D5D8DC' } },
@@ -512,13 +542,47 @@ export const exportAttendanceXLSX = (
       },
     };
 
-    // Colonne Jours Travaillés
+    // Colonne Absences
     ws[utils.encode_cell({ r, c: workDays.length + 2 })] = {
-      v: totalPresent,
+      v: totalAbs,
       t: 'n',
       s: {
-        font: { bold: true, color: { rgb: BLUE_FG }, sz: 9, name: 'Calibri' },
-        fill: { fgColor: { rgb: BLUE_BG } },
+        font: { bold: totalAbs > 0, color: { rgb: totalAbs > 0 ? RED_FG : DARK }, sz: 9, name: 'Calibri' },
+        fill: { fgColor: { rgb: totalAbs > 0 ? RED_BG : (even ? ACCENT : GREY_BG) } },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: {
+          top:    { style: 'hair', color: { rgb: 'D5D8DC' } },
+          bottom: { style: 'hair', color: { rgb: 'D5D8DC' } },
+          left:   { style: 'thin', color: { rgb: 'D5D8DC' } },
+          right:  { style: 'thin', color: { rgb: 'D5D8DC' } },
+        },
+      },
+    };
+
+    // Colonne 1/2 Journées
+    ws[utils.encode_cell({ r, c: workDays.length + 3 })] = {
+      v: totalHalf,
+      t: 'n',
+      s: {
+        font: { bold: totalHalf > 0, color: { rgb: INDIGO_FG }, sz: 9, name: 'Calibri' },
+        fill: { fgColor: { rgb: totalHalf > 0 ? INDIGO_BG : (even ? ACCENT : GREY_BG) } },
+        alignment: { horizontal: 'center', vertical: 'center' },
+        border: {
+          top:    { style: 'hair', color: { rgb: 'D5D8DC' } },
+          bottom: { style: 'hair', color: { rgb: 'D5D8DC' } },
+          left:   { style: 'thin', color: { rgb: 'D5D8DC' } },
+          right:  { style: 'thin', color: { rgb: 'D5D8DC' } },
+        },
+      },
+    };
+
+    // Colonne Justifiés
+    ws[utils.encode_cell({ r, c: workDays.length + 4 })] = {
+      v: totalJust,
+      t: 'n',
+      s: {
+        font: { bold: totalJust > 0, color: { rgb: AMBER_FG }, sz: 9, name: 'Calibri' },
+        fill: { fgColor: { rgb: totalJust > 0 ? AMBER_BG : (even ? ACCENT : GREY_BG) } },
         alignment: { horizontal: 'center', vertical: 'center' },
         border: {
           top:    { style: 'hair', color: { rgb: 'D5D8DC' } },
@@ -535,7 +599,7 @@ export const exportAttendanceXLSX = (
   // ── Ligne légende ─────────────────────────────────────────────
   r++;
   ws[utils.encode_cell({ r, c: 0 })] = {
-    v: 'Légende : P = Présent   ABS = Absent   J = Journalier   – = Non applicable',
+    v: 'Légende : P = Présent   ABS = Absent   ½ = Demi-journée   J = Justifié   – = Non applicable',
     t: 's',
     s: subtitleStyle(),
   };
@@ -554,7 +618,9 @@ export const exportAttendanceXLSX = (
     { wch: 28 },
     ...workDays.map(() => ({ wch: 5 })),
     { wch: 12 },
-    { wch: 18 },
+    { wch: 12 },
+    { wch: 12 },
+    { wch: 12 },
   ];
 
   ws['!ref']  = utils.encode_range({ r: 0, c: 0 }, { r: r, c: nCols - 1 });

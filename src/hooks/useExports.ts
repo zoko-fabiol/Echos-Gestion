@@ -75,6 +75,8 @@ export function useExports() {
   const rhData = useRhAppData();
   const employees = rhData?.employees ?? [];
   const attendance = rhData?.attendance ?? {};
+  const attendanceDetails = rhData?.attendanceDetails ?? {};
+  const dailyNotes = rhData?.dailyNotes ?? {};
   const payrollExtras = rhData?.payrollExtras ?? {};
 
   /** Vérifie que l'utilisateur est admin pour les exports sensibles */
@@ -178,14 +180,16 @@ export function useExports() {
       return exportPersonnelDOCX(employees, options);
     },
 
-    exportAttendancePDF: (filters: { year: number; month: number }) => {
-      logAction('export', 'rh', `Export PDF du pointage mensuel (${filters.month + 1}/${filters.year})`);
-      return exportAttendancePDF(employees, attendance, filters);
+    exportAttendancePDF: (filters: { year: number; month: number; site?: string }) => {
+      const siteTxt = filters.site && filters.site !== 'Tous' ? ` - Site ${filters.site}` : '';
+      logAction('export', 'rh', `Export PDF du pointage mensuel (${filters.month + 1}/${filters.year}${siteTxt})`);
+      return exportAttendancePDF(employees, attendance, filters, attendanceDetails, dailyNotes);
     },
 
-    exportAttendanceTodayPDF: () => {
-      logAction('export', 'rh', `Export PDF de la feuille de présence du jour`);
-      return exportAttendanceTodayPDF(employees, attendance);
+    exportAttendanceTodayPDF: (options?: { site?: string; day?: number; month?: number; year?: number }) => {
+      const siteTxt = options?.site && options.site !== 'Tous' ? ` - Site ${options.site}` : '';
+      logAction('export', 'rh', `Export PDF de la feuille de présence du jour${siteTxt}`);
+      return exportAttendanceTodayPDF(employees, attendance, attendanceDetails, dailyNotes, options);
     },
 
     exportPayrollPDF: (payrollData: any[]) => {
@@ -208,13 +212,12 @@ export function useExports() {
 
     exportAttendanceXLSX: (filters: { year: number; month: number }) => {
       logAction('export', 'rh', `Export Excel du pointage mensuel (${filters.month + 1}/${filters.year})`);
-      return exportAttendanceXLSX(employees, attendance, filters);
+      return exportAttendanceXLSX(employees, attendance, filters, attendanceDetails);
     },
 
     // Données brutes disponibles pour les composants
     _data: {
       inventory, dailyRecords, expenses, income, productions, rawMaterials, clients,
-      employees, attendance, payrollExtras,
     },
   };
 }

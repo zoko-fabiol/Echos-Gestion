@@ -68,6 +68,7 @@ src/
     ├── PinVerifyModal.tsx      # Vérification PIN email à 6 chiffres
     ├── PinSetupModal.tsx       # Configuration PIN
     ├── modals/                 # Modales métier (ajout produit, ajout employé, etc.)
+    │   └── AttendanceDetailModal.tsx # Popup détails pointage (heure arrivée, justificatif, motif, demi-journée)
     └── ui/                     # Composants UI génériques (Toast, Badge, etc.)
 ```
 
@@ -129,12 +130,37 @@ npm run electron:build
 | `income` | Revenus additionnels |
 | `productions` | Enregistrements de production |
 | `rawMaterials` | Matières premières |
-| `rhAppData` | Données RH (employés, pointage, salaires) — 1 seule ligne clé `rh_app_data` |
+| `rhAppData` | Données RH (employés, pointage, salaires) — 1 seule ligne clé `rh_app_data` contenant :<br>• `employees`: Employés actifs/renvoyés<br>• `attendance`: Codes statut (`1`: Présent, `2`: Absent, `4`: Demi-journée, `3`: Justifié)<br>• `attendanceDetails`: Heure d'arrivée, justificatif, motif, tranche demi-journée<br>• `dailyNotes`: Notes journalières de site (`${site}_${year}-${month}-${day}`)<br>• `payrollExtras`: Primes, dettes, retenues par mois<br>• `visibleSundays`: Dimanches travaillés activés |
 | `appSettings` | Paramètres applicatifs (thème, logo, clé API, etc.) |
 | `userAccounts` | Comptes utilisateurs (cache local) |
 
 ### Synchronisation Firestore
 Le moteur `syncEngine.ts` synchronise automatiquement en arrière-plan toutes les tables vers Firestore. Les empreintes de hash (stockées dans `localStorage` sous `synchash_<table>_<id>`) évitent les écritures inutiles.
+
+---
+
+## 👥 Module Pointage & Présences
+
+### Codes Statut & Cycle
+- `1` : **Présent** (Vert)
+- `2` : **Absent** (Rouge)
+- `4` : **Demi-journée** (Indigo doux)
+- `3` : **Justifié** (Ambre / Jaune)
+- **Ordre de cycle au clic** : `Présent (1)` ➔ `Absent (2)` ➔ `Demi-journée (4)` ➔ `Justifié (3)` ➔ `Présent (1)`.
+
+### Interactions Avancées (Maintien / Long-Press)
+- **Appui long (~450ms) ou clic droit** : Ouvre le modal `AttendanceDetailModal` sur n'importe quelle cellule pour renseigner :
+  - Pour **Présent** : Heure d'arrivée (avec bouton rapide *Heure actuelle*) et note/remarque.
+  - Pour **Absent** : Motif de l'absence.
+  - Pour **Demi-journée** : Période (*Matin* ou *Après-midi*), heure d'arrivée/départ et note.
+- **Règle stricte pour Justifié** : Le passage au statut Justifié ouvre **immédiatement et obligatoirement** le popup. La validation est strictement bloquée tant qu'un justificatif textuel n'a pas été saisi.
+
+### Section « Note journalière » (Optionnelle)
+- Une section accordéon discrète en haut de page permet de saisir des observations générales pour le site sélectionné (météo, coupures électriques, retards transports, événements particuliers).
+- Les jours annotés affichent un indicateur ambre dans la grille mensuelle avec ouverture directe au clic sur l'en-tête du jour.
+
+### Impact sur les Salaires & KPIs
+- Une **demi-journée** est comptabilisée pour **0,5 jour d'absence** dans les calculs de retenue sur salaire (`Salaires.tsx`) et pour 0,5 dans le taux de présence journalier (`DashboardRH.tsx`).
 
 ---
 
@@ -183,8 +209,9 @@ Le moteur `syncEngine.ts` synchronise automatiquement en arrière-plan toutes le
 ## 📤 Exports
 
 Tous les exports passent par le hook `useExports.ts`. Les rapports disponibles sont :
-- **Présences** (PDF + Excel) — filtrés par mois/année
-- **Personnel** (PDF + Excel)
+- **Présences du jour (PDF)** — synthèse des présences avec 5 cartes KPI (Effectif total, Présents, Demi-journées, Absents, Justifiés), colonnes avec heures d'arrivée et remarques/justificatifs individuels, et encadré d'observation reprenant la **Note journalière** du site avec calcul dynamique de hauteur et retour à la ligne automatique.
+- **Pointage mensuel (PDF & Excel)** — grille complète avec symbole `1/2` ou `½`, 4 colonnes récapitulatives séparées (`Pres.`, `Abs.`, `1/2 J.`, `Just.`), et annexes récapitulant les justificatifs/heures d'employés ainsi que les observations journalières du site enregistrées dans le mois.
+- **Personnel** (PDF + Excel + DOCX)
 - **Stock / Inventaire** (PDF + Excel)
 - **Dépenses** (PDF + Excel)
 - **Historique des ventes** (PDF + Excel)
@@ -215,3 +242,5 @@ Tous les exports passent par le hook `useExports.ts`. Les rapports disponibles s
 6. **Synchronisation** → toujours appeler `getObjectHash()` et stocker le hash dans `localStorage` après une insertion manuelle en masse pour éviter des ré-écritures Firestore inutiles.
 7. **Affichage du Logo** → Utiliser systématiquement le composant `<AppLogo />` au lieu d'intégrer une balise `<img />` ou des icônes de substitution manuellement afin de garantir le rendu circulaire sur tous les supports.
 8. **Dépendances Electron** → En cas de crash au lancement d'Electron pour module manquant (ex: 'ms' requis par jsonwebtoken/@azure/msal-node), s'assurer que la dépendance soit inscrite de manière explicite dans les `dependencies` du `package.json` et installée via `npm install --legacy-peer-deps`.
+9. **Données RH (`rhAppData`)** — Lors de toute modification ou restauration du payload `RhAppDataPayload`, toujours préserver `attendanceDetails` (heures et justificatifs individuels) et `dailyNotes` (notes journalières de site) en plus des tableaux `employees`, `attendance`, `payrollExtras` et `visibleSundays`.
+

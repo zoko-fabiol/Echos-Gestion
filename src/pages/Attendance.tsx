@@ -1,19 +1,21 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useRhAppData } from '../hooks/useFirestore';
-import { RhEmployee, RhAppDataPayload } from '../types/database';
+import { RhEmployee, RhAppDataPayload, AttendanceDetail } from '../types/database';
 import { saveRhAppData } from '../services/firestoreService';
 import { useAuth } from '../context/AuthContext';
 import { SearchInput } from '../components/ui/SearchInput';
 import { matchesSearch } from '../utils/searchHelpers';
 import { 
   CalendarDays, Check, X, AlertTriangle, ChevronLeft, 
-  ChevronRight, MapPin, Calendar, UserPlus, Plus, FileText, FileSpreadsheet
+  ChevronRight, MapPin, Calendar, UserPlus, Plus, FileText, FileSpreadsheet, Clock, Pencil,
+  StickyNote, Save, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { SITES, MONTHS } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
 import { useExports } from '../hooks/useExports';
 import { ExportButton } from '../components/ExportButton';
 import { logAction } from '../services/logService';
+import { AttendanceDetailModal } from '../components/modals/AttendanceDetailModal';
 
 export const Attendance: React.FC = () => {
   const { hasAccess } = useAuth();
@@ -21,6 +23,8 @@ export const Attendance: React.FC = () => {
   
   const employees = rhData?.employees || [];
   const attendance = rhData?.attendance || {};
+  const attendanceDetails = rhData?.attendanceDetails || {};
+  const dailyNotes = rhData?.dailyNotes || {};
   const payrollExtras = rhData?.payrollExtras || {};
   const visibleSundays = rhData?.visibleSundays || [];
 
@@ -33,6 +37,37 @@ export const Attendance: React.FC = () => {
   // Mobile Day Selector State
   const [selectedDayMobile, setSelectedDayMobile] = useState(new Date().getDate());
   const [mobileDisplayMode, setMobileDisplayMode] = useState<'daily' | 'grid'>('daily');
+
+  // Modal State for Detailed Attendance Entry
+  const [modalState, setModalState] = useState<{
+    isOpen: boolean;
+    employee: RhEmployee | null;
+    day: number;
+    initialStatus: number;
+    initialDetail?: AttendanceDetail;
+    isMandatoryJustification?: boolean;
+  }>({
+    isOpen: false,
+    employee: null,
+    day: 1,
+    initialStatus: 1,
+    isMandatoryJustification: false,
+  });
+
+  // Long press refs to distinguish hold from short click
+  const longPressTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const isLongPressActiveRef = useRef(false);
+
+  // --- NOTE JOURNALIÈRE STATE (OPTIONNELLE) ---
+  const [noteDay, setNoteDay] = useState<number>(() => {
+    const today = new Date();
+    return (today.getFullYear() === selectedYear && today.getMonth() === selectedMonth) ? today.getDate() : 1;
+  });
+  const [isNoteExpanded, setIsNoteExpanded] = useState<boolean>(false);
+  const currentNoteKey = `${selectedSite}_${selectedYear}-${selectedMonth}-${noteDay}`;
+  const [noteDraft, setNoteDraft] = useState<string>('');
+  const [isNoteSaving, setIsNoteSaving] = useState(false);
+  const [hasUnsavedNote, setHasUnsavedNote] = useState(false);
 
   // --- DERIVED VALUES ---
 
@@ -62,6 +97,52 @@ export const Attendance: React.FC = () => {
       setSelectedDayMobile(daysInMonth);
     }
   }, [daysInMonth, selectedDayMobile]);
+
+  // Adjust Note Day if out of bounds
+  useEffect(() => {
+    if (noteDay > daysInMonth) {
+      setNoteDay(daysInMonth);
+    }
+  }, [daysInMonth, noteDay]);
+
+  // Sync draft when noteKey or dailyNotes updates
+  useEffect(() => {
+    const saved = dailyNotes[currentNoteKey] || '';
+    setNoteDraft(saved);
+    setHasUnsavedNote(false);
+  }, [currentNoteKey, dailyNotes]);
+
+  const handleSaveDailyNote = async (contentToSave?: string) => {
+    if (!hasAccess('pointage', 'edit')) {
+      showToast('Accès en lecture seule : modification non autorisée.', 'error');
+      return;
+    }
+    const text = (contentToSave !== undefined ? contentToSave : noteDraft).trim();
+    setIsNoteSaving(true);
+    const updatedDailyNotes = { ...dailyNotes };
+    if (text) {
+      updatedDailyNotes[currentNoteKey] = text;
+    } else {
+      delete updatedDailyNotes[currentNoteKey];
+    }
+    const payload: RhAppDataPayload = {
+      employees,
+      attendance,
+      attendanceDetails,
+      dailyNotes: updatedDailyNotes,
+      payrollExtras,
+      visibleSundays
+    };
+    await saveRhAppData(payload);
+    setIsNoteSaving(false);
+    setHasUnsavedNote(false);
+    await logAction(
+      'update',
+      'pointage',
+      `Note journalière du ${noteDay}/${selectedMonth + 1}/${selectedYear} (${selectedSite}) : ${text ? text.slice(0, 30) + '...' : 'supprimée'}`
+    );
+    showToast(text ? 'Note journalière enregistrée.' : 'Note journalière supprimée.', 'success');
+  };
 
   // --- HELPERS ---
 
@@ -101,33 +182,120 @@ export const Attendance: React.FC = () => {
     return emp.type === 'temporaire' ? 3 : 1;
   };
 
-  // --- TOGGLE ACTIONS ---
+  // --- SAVE RECORD ACTION ---
 
-  const toggleStatus = async (empId: number, day: number) => {
-    if (!hasAccess('pointage', 'edit')) {
-      showToast('Accès en lecture seule : modification du pointage non autorisée.', 'error');
-      return;
-    }
-
-    const emp = employees.find(e => e.id === empId);
-    if (!emp || isBeforeStart(emp, day) || isDismissed(emp, day)) return;
-
-    const currentStatus = resolveStatus(emp, day);
-    // Cycle: 1 (Present) -> 2 (Absent) -> 3 (Justified) -> 1
-    const nextStatus = (currentStatus % 3) + 1;
-
-    const key = `${empId}_${selectedYear}-${selectedMonth}-${day}`;
+  const updateAttendanceRecord = async (
+    emp: RhEmployee,
+    day: number,
+    nextStatus: number,
+    nextDetail?: AttendanceDetail
+  ) => {
+    const key = `${emp.id}_${selectedYear}-${selectedMonth}-${day}`;
     const updatedAttendance = { ...attendance, [key]: nextStatus };
+    const updatedDetails = { ...attendanceDetails };
+
+    if (nextDetail && Object.keys(nextDetail).length > 0) {
+      updatedDetails[key] = nextDetail;
+    }
 
     const value: RhAppDataPayload = {
       employees,
       attendance: updatedAttendance,
+      attendanceDetails: updatedDetails,
+      dailyNotes,
       payrollExtras,
       visibleSundays
     };
 
     await saveRhAppData(value);
-    await logAction('update', 'pointage', `Pointage de ${emp.nom} ${emp.prenom} modifié pour le ${day}/${selectedMonth + 1}/${selectedYear} : ${getStatusText(nextStatus)}`, emp.id);
+    await logAction(
+      'update',
+      'pointage',
+      `Pointage de ${emp.nom} ${emp.prenom} pour le ${day}/${selectedMonth + 1}/${selectedYear} : ${getStatusText(nextStatus)}`,
+      emp.id
+    );
+  };
+
+  // --- LONG PRESS & MODAL OPENERS ---
+
+  const openDetailModal = (emp: RhEmployee, day: number) => {
+    if (!hasAccess('pointage', 'edit')) {
+      showToast('Accès en lecture seule : modification du pointage non autorisée.', 'error');
+      return;
+    }
+    const currentStatus = resolveStatus(emp, day);
+    const key = `${emp.id}_${selectedYear}-${selectedMonth}-${day}`;
+    setModalState({
+      isOpen: true,
+      employee: emp,
+      day,
+      initialStatus: currentStatus,
+      initialDetail: attendanceDetails[key],
+      isMandatoryJustification: false,
+    });
+  };
+
+  const handlePressStart = (emp: RhEmployee, day: number) => {
+    if (isBeforeStart(emp, day) || isDismissed(emp, day)) return;
+    isLongPressActiveRef.current = false;
+    longPressTimerRef.current = setTimeout(() => {
+      isLongPressActiveRef.current = true;
+      openDetailModal(emp, day);
+    }, 450);
+  };
+
+  const handlePressEnd = (emp: RhEmployee, day: number) => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    if (!isLongPressActiveRef.current) {
+      handleCellClick(emp, day);
+    }
+  };
+
+  const handlePressCancel = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  // --- CLICK & CYCLE ACTION ---
+
+  const handleCellClick = async (emp: RhEmployee, day: number) => {
+    if (!hasAccess('pointage', 'edit')) {
+      showToast('Accès en lecture seule : modification du pointage non autorisée.', 'error');
+      return;
+    }
+    if (isBeforeStart(emp, day) || isDismissed(emp, day)) return;
+
+    const currentStatus = resolveStatus(emp, day);
+    const key = `${emp.id}_${selectedYear}-${selectedMonth}-${day}`;
+    const currentDetail = attendanceDetails[key];
+
+    // Cycle demandé : Présent (1) -> Absent (2) -> Demi-journée (4) -> Justifié (3) -> Présent (1)
+    if (currentStatus === 1) {
+      // Présent (1) -> Absent (2)
+      await updateAttendanceRecord(emp, day, 2, currentDetail);
+    } else if (currentStatus === 2) {
+      // Absent (2) -> Demi-journée (4)
+      await updateAttendanceRecord(emp, day, 4, currentDetail);
+    } else if (currentStatus === 4) {
+      // Demi-journée (4) -> Justifié (3) : JUSTIFICATIF OBLIGATOIRE DIRECTEMENT !
+      // Impossible de passer en Justifié sans saisir le justificatif
+      setModalState({
+        isOpen: true,
+        employee: emp,
+        day,
+        initialStatus: 3,
+        initialDetail: currentDetail,
+        isMandatoryJustification: true,
+      });
+    } else {
+      // Justifié (3) -> Présent (1)
+      await updateAttendanceRecord(emp, day, 1, currentDetail);
+    }
   };
 
   const toggleSundayVisibility = async (day: number) => {
@@ -155,6 +323,8 @@ export const Attendance: React.FC = () => {
     const value: RhAppDataPayload = {
       employees,
       attendance: updatedAttendance,
+      attendanceDetails,
+      dailyNotes,
       payrollExtras,
       visibleSundays: updatedVisibleSundays
     };
@@ -169,18 +339,20 @@ export const Attendance: React.FC = () => {
     if (isSunday) return status === 2 ? 'bg-red-50 dark:bg-red-950/20 text-red-600' : 'bg-yellow-50/40 dark:bg-yellow-950/10 text-slate-800 dark:text-slate-200';
     
     switch (status) {
-      case 1: return 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400';
-      case 2: return 'bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400';
-      case 3: return 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400';
+      case 1: return 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50 dark:border-emerald-800/40';
+      case 2: return 'bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-200/50 dark:border-red-800/40';
+      case 4: return 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200/50 dark:border-indigo-800/40';
+      case 3: return 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-200/50 dark:border-amber-800/40';
       default: return 'bg-slate-50 dark:bg-slate-900';
     }
   };
 
   const getCellIcon = (status: number) => {
     switch (status) {
-      case 1: return <Check className="w-4 h-4 mx-auto" />;
-      case 2: return <X className="w-4 h-4 mx-auto" />;
-      case 3: return <AlertTriangle className="w-4 h-4 mx-auto" />;
+      case 1: return <Check className="w-3.5 h-3.5 mx-auto" />;
+      case 2: return <X className="w-3.5 h-3.5 mx-auto" />;
+      case 4: return <Clock className="w-3.5 h-3.5 mx-auto text-indigo-600 dark:text-indigo-400" />;
+      case 3: return <AlertTriangle className="w-3.5 h-3.5 mx-auto" />;
       default: return null;
     }
   };
@@ -189,9 +361,27 @@ export const Attendance: React.FC = () => {
     switch (status) {
       case 1: return 'Présent';
       case 2: return 'Absent';
+      case 4: return 'Demi-journée';
       case 3: return 'Justifié';
       default: return 'Présent';
     }
+  };
+
+  const getCellTooltip = (emp: RhEmployee, day: number, status: number, isInactive: boolean) => {
+    if (isInactive) return 'Hors contrat';
+    const detail = attendanceDetails[`${emp.id}_${selectedYear}-${selectedMonth}-${day}`];
+    let text = `${emp.nom} ${emp.prenom} : ${getStatusText(status)}`;
+    if (status === 1 && detail?.arrivalTime) text += ` • Arrivée : ${detail.arrivalTime}`;
+    if (status === 2 && detail?.absenceReason) text += ` • Motif : ${detail.absenceReason}`;
+    if (status === 4) {
+      const p = detail?.halfDayPeriod === 'afternoon' ? 'Après-midi' : 'Matin';
+      text += ` • Tranche : ${p}${detail?.arrivalTime ? ' (' + detail.arrivalTime + ')' : ''}`;
+      if (detail?.justification) text += ` • Note : ${detail.justification}`;
+    }
+    if (status === 3 && detail?.justification) text += ` • Justifié : ${detail.justification}`;
+    if (detail?.justification && status !== 3 && status !== 4) text += ` • Note : ${detail.justification}`;
+    text += ' (Maintenir pour modifier les détails)';
+    return text;
   };
 
   const { exportAttendancePDF, exportAttendanceXLSX, exportAttendanceTodayPDF } = useExports();
@@ -288,7 +478,12 @@ export const Attendance: React.FC = () => {
         {activeEmployees.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
             <button
-              onClick={exportAttendanceTodayPDF}
+              onClick={() => exportAttendanceTodayPDF({ 
+                site: selectedSite, 
+                day: noteDay, 
+                month: selectedMonth, 
+                year: selectedYear 
+              })}
               className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2"
             >
               <Calendar className="w-4 h-4 text-brand" />
@@ -298,7 +493,11 @@ export const Attendance: React.FC = () => {
             </button>
 
             <button
-              onClick={() => exportAttendancePDF({ year: selectedYear, month: selectedMonth })}
+              onClick={() => exportAttendancePDF({ 
+                year: selectedYear, 
+                month: selectedMonth, 
+                site: selectedSite 
+              })}
               className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2"
             >
               <FileText className="w-4 h-4 text-red-500" />
@@ -316,6 +515,170 @@ export const Attendance: React.FC = () => {
                 Rapport<br/>Mensuel (Excel)
               </span>
             </button>
+          </div>
+        )}
+      </div>
+
+      {/* SECTION NOTE JOURNALIÈRE (OPTIONNELLE) */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 rounded-2xl p-4 shadow-sm transition-all">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {/* Titre & informations du jour sélectionné */}
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <StickyNote className="w-4.5 h-4.5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-bold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                  Note journalière
+                  <span className="text-3xs font-medium text-slate-400 font-normal">(Optionnelle)</span>
+                </h3>
+                {dailyNotes[currentNoteKey] && (
+                  <span className="w-2 h-2 rounded-full bg-amber-500 ring-2 ring-amber-200 dark:ring-amber-950/60" title="Note enregistrée pour cette journée" />
+                )}
+              </div>
+              <p className="text-3xs text-slate-400">
+                Observation générale pour le site <strong className="text-slate-600 dark:text-slate-300">{selectedSite}</strong>
+              </p>
+            </div>
+          </div>
+
+          {/* Sélecteur de date pour la note & bouton développer */}
+          <div className="flex items-center gap-2 self-start sm:self-auto">
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 px-2.5 py-1.5 rounded-xl text-xs font-semibold">
+              <Calendar className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={noteDay}
+                onChange={(e) => setNoteDay(Number(e.target.value))}
+                className="bg-transparent text-xs font-semibold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
+                  const k = `${selectedSite}_${selectedYear}-${selectedMonth}-${d}`;
+                  const hasNote = !!dailyNotes[k];
+                  const isDToday = isToday(d);
+                  return (
+                    <option key={d} value={d}>
+                      {d} {MONTHS[selectedMonth]} {isDToday ? '(Aujourd’hui)' : ''} {hasNote ? '• Note' : ''}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {noteDay !== new Date().getDate() && selectedMonth === new Date().getMonth() && selectedYear === new Date().getFullYear() && (
+              <button
+                type="button"
+                onClick={() => setNoteDay(new Date().getDate())}
+                className="px-2.5 py-1.5 text-3xs font-bold text-brand bg-brand/10 hover:bg-brand/20 rounded-xl transition-all"
+              >
+                Aujourd'hui
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setIsNoteExpanded(!isNoteExpanded)}
+              className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all flex items-center gap-1.5"
+            >
+              <span>{isNoteExpanded ? 'Réduire' : dailyNotes[currentNoteKey] ? 'Consulter / Modifier' : 'Ajouter une note'}</span>
+              {isNoteExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Aperçu compact si non déployé mais qu'une note existe */}
+        {!isNoteExpanded && dailyNotes[currentNoteKey] && (
+          <div 
+            onClick={() => setIsNoteExpanded(true)}
+            className="mt-3 p-2.5 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/60 dark:border-amber-900/40 rounded-xl text-xs text-amber-900 dark:text-amber-200 cursor-pointer hover:border-amber-300 transition-all flex items-center justify-between"
+          >
+            <p className="truncate text-3xs sm:text-xs font-medium italic">
+              « {dailyNotes[currentNoteKey]} »
+            </p>
+            <span className="text-3xs font-bold text-amber-700 dark:text-amber-400 shrink-0 ml-2">Modifier</span>
+          </div>
+        )}
+
+        {/* Éditeur déployé */}
+        {isNoteExpanded && (
+          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-2.5 animate-fadeIn">
+            <div className="relative">
+              <textarea
+                value={noteDraft}
+                onChange={(e) => {
+                  setNoteDraft(e.target.value);
+                  setHasUnsavedNote(true);
+                }}
+                placeholder={`Observation ou remarque pour le ${noteDay} ${MONTHS[selectedMonth]} ${selectedYear} (ex: météo pluvieuse, retard général des transports, coupure d'électricité de 14h à 16h, visite de contrôle, événement particulier...)...`}
+                rows={2}
+                className="w-full px-3.5 py-2.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-brand/30 focus:border-brand transition-all resize-y"
+              />
+            </div>
+
+            {/* Suggestions rapides en puces cliquables */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-3xs text-slate-400 font-medium">Suggestions :</span>
+              {[
+                '🌧️ Intempéries / Pluie',
+                '⚡ Coupure d\'électricité',
+                '🚌 Retard transports',
+                '👥 Réunion d\'équipe',
+                '📦 Inventaire ponctuel',
+                '⚠️ Incident technique',
+                '✅ Journée normale sans incident'
+              ].map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => {
+                    const next = noteDraft ? `${noteDraft} • ${tag}` : tag;
+                    setNoteDraft(next);
+                    setHasUnsavedNote(true);
+                  }}
+                  className="px-2 py-0.5 text-3xs font-medium bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg transition-all"
+                >
+                  {tag}
+                </button>
+              ))}
+            </div>
+
+            {/* Pied de l'éditeur avec feedback et bouton sauvegarder */}
+            <div className="flex items-center justify-between pt-1">
+              <div className="text-3xs text-slate-400">
+                {hasUnsavedNote ? (
+                  <span className="text-amber-500 font-medium">Modifications non enregistrées</span>
+                ) : dailyNotes[currentNoteKey] ? (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">✓ Note enregistrée pour ce jour</span>
+                ) : (
+                  <span>Aucune note saisie pour ce jour</span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                {dailyNotes[currentNoteKey] && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNoteDraft('');
+                      handleSaveDailyNote('');
+                    }}
+                    disabled={isNoteSaving}
+                    className="px-3 py-1.5 text-3xs font-bold text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-xl transition-all"
+                  >
+                    Supprimer la note
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveDailyNote()}
+                  disabled={isNoteSaving || (!hasUnsavedNote && !noteDraft && !dailyNotes[currentNoteKey])}
+                  className="px-4 py-1.5 text-xs font-bold text-white bg-brand hover:brightness-110 rounded-xl shadow-sm transition-all disabled:opacity-40 flex items-center gap-1.5"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span>{isNoteSaving ? 'Enregistrement...' : 'Enregistrer la note'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -350,15 +713,22 @@ export const Attendance: React.FC = () => {
                       const nextSundayKey = `${selectedYear}-${selectedMonth}-${day + 1}`;
                       const isNextSundayVisible = visibleSundays.includes(nextSundayKey);
                       const isDayToday = isToday(day);
+                      const dayNoteKey = `${selectedSite}_${selectedYear}-${selectedMonth}-${day}`;
+                      const hasDayNote = !!dailyNotes[dayNoteKey];
 
                       return (
                         <th 
                           key={day} 
-                          className={`px-1 py-4 text-center text-xs font-bold w-9 border-l border-slate-100 dark:border-slate-800/80 relative group ${
+                          onClick={() => {
+                            setNoteDay(day);
+                            setIsNoteExpanded(true);
+                          }}
+                          className={`px-1 py-4 text-center text-xs font-bold w-9 border-l border-slate-100 dark:border-slate-800/80 relative group cursor-pointer transition-colors ${
                             isDayToday 
                               ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500 font-extrabold z-10' 
-                              : isSunday ? 'text-red-500 bg-red-50/20 dark:bg-red-950/10' : 'text-slate-500'
+                              : isSunday ? 'text-red-500 bg-red-50/20 dark:bg-red-950/10' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/50'
                           }`}
+                          title={hasDayNote ? `Jour ${day} • Note : ${dailyNotes[dayNoteKey]} (Cliquer pour ouvrir)` : `Jour ${day} (Cliquer pour ouvrir la note journalière)`}
                         >
                           {/* Plus button on Saturdays to add adjacent Sunday */}
                           {isSaturday && !showSundays && (
@@ -382,7 +752,10 @@ export const Attendance: React.FC = () => {
                           {/* Close button on visible Sundays header to hide it */}
                           {isSunday && !showSundays && (
                             <button
-                              onClick={() => toggleSundayVisibility(day)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleSundayVisibility(day);
+                              }}
                               className="absolute top-0.5 left-1/2 -translate-x-1/2 p-0.5 rounded-full bg-red-100 border border-red-600 text-red-600 shadow-sm hover:scale-110 transition-all opacity-0 group-hover:opacity-100 z-20"
                               title="Masquer ce dimanche"
                             >
@@ -394,6 +767,9 @@ export const Attendance: React.FC = () => {
                           <div className="text-4xs font-medium uppercase mt-0.5">
                             {dateObj.toLocaleDateString('fr-FR', { weekday: 'short' }).slice(0, 2)}
                           </div>
+                          {hasDayNote && (
+                            <div className="w-1.5 h-1.5 rounded-full bg-amber-500 mx-auto mt-0.5 shadow-sm ring-1 ring-white dark:ring-slate-900" title={`Note journalière : ${dailyNotes[dayNoteKey]}`} />
+                          )}
                         </th>
                       );
                     })}
@@ -428,9 +804,11 @@ export const Attendance: React.FC = () => {
                         const isSundayVisible = showSundays || visibleSundays.includes(`${selectedYear}-${selectedMonth}-${day}`);
                         if (isSunday && !isSundayVisible) return null;
 
-                        const isInactive = isBeforeStart(emp, day) || isDismissed(emp, day);
+                        const isInactive = isBeforeStart(emp, day);
                         const status = resolveStatus(emp, day);
                         const isDayToday = isToday(day);
+                        const cellDetail = attendanceDetails[`${emp.id}_${selectedYear}-${selectedMonth}-${day}`];
+                        const hasDetail = !!(cellDetail?.arrivalTime || cellDetail?.justification || cellDetail?.absenceReason);
 
                         return (
                           <td 
@@ -441,14 +819,29 @@ export const Attendance: React.FC = () => {
                           >
                             <button
                               disabled={isInactive}
-                              onClick={() => toggleStatus(emp.id, day)}
-                              className={`w-full h-8 rounded-lg flex items-center justify-center transition-all ${
+                              onMouseDown={(e) => { if (e.button === 0) handlePressStart(emp, day); }}
+                              onMouseUp={(e) => { if (e.button === 0) handlePressEnd(emp, day); }}
+                              onMouseLeave={() => handlePressCancel()}
+                              onTouchStart={() => handlePressStart(emp, day)}
+                              onTouchEnd={() => handlePressEnd(emp, day)}
+                              onTouchCancel={() => handlePressCancel()}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                if (!isInactive) openDetailModal(emp, day);
+                              }}
+                              className={`w-full h-8 rounded-lg flex items-center justify-center transition-all relative select-none ${
                                 getCellBgColor(status, isInactive, isSunday)
                               }`}
-                              title={isInactive ? 'Hors contrat' : `${emp.nom} : ${getStatusText(status)}`}
+                              title={getCellTooltip(emp, day, status, isInactive)}
                             >
                               {!isInactive && getCellIcon(status)}
                               {isInactive && <span className="text-2xs text-slate-300">-</span>}
+                              {!isInactive && hasDetail && (
+                                <span 
+                                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-current opacity-75 ring-1 ring-white dark:ring-slate-900" 
+                                  title="Détails saisis (heure/motif)"
+                                />
+                              )}
                             </button>
                           </td>
                         );
@@ -506,34 +899,77 @@ export const Attendance: React.FC = () => {
                   const isInactive = isBeforeStart(emp, selectedDayMobile) || isDismissed(emp, selectedDayMobile);
                   const status = resolveStatus(emp, selectedDayMobile);
                   const isSunday = new Date(selectedYear, selectedMonth, selectedDayMobile).getDay() === 0;
+                  const mobileDetail = attendanceDetails[`${emp.id}_${selectedYear}-${selectedMonth}-${selectedDayMobile}`];
+                  const hasDetail = !!(mobileDetail?.arrivalTime || mobileDetail?.justification || mobileDetail?.absenceReason);
 
                   return (
                     <div 
                       key={emp.id}
                       className="flex items-center justify-between p-2.5 rounded-xl border border-slate-100 dark:border-slate-800/60 bg-slate-50/50 dark:bg-slate-950/40"
                     >
-                    <div>
-                      <h4 className="font-bold text-xs text-slate-800 dark:text-white">
+                    <div className="flex-1 min-w-0 pr-2">
+                      <h4 className="font-bold text-xs text-slate-800 dark:text-white truncate">
                         {emp.nom} {emp.prenom}
                       </h4>
                       <p className="text-4xs text-slate-400 font-medium capitalize mt-0.5">
                         {emp.type === 'permanent' ? 'Permanent' : 'Temporaire'}
                       </p>
+                      {hasDetail && (
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1 text-3xs font-medium">
+                          {mobileDetail?.arrivalTime && (
+                            <span className="inline-flex items-center gap-1 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded text-4xs font-bold">
+                              <Clock className="w-2.5 h-2.5" />
+                              {mobileDetail.arrivalTime}
+                            </span>
+                          )}
+                          {status === 4 && (
+                            <span className="inline-flex items-center gap-1 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 px-1.5 py-0.5 rounded text-4xs font-bold">
+                              {mobileDetail?.halfDayPeriod === 'afternoon' ? 'Après-midi' : 'Matin'}
+                            </span>
+                          )}
+                          {(mobileDetail?.justification || mobileDetail?.absenceReason) && (
+                            <span className="truncate max-w-[160px] italic text-slate-500 dark:text-slate-400 text-4xs">
+                              « {mobileDetail.justification || mobileDetail.absenceReason} »
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    <div>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       {isInactive ? (
                         <span className="text-4xs italic text-slate-400">Contrat inactif</span>
                       ) : (
-                        <button
-                          onClick={() => toggleStatus(emp.id, selectedDayMobile)}
-                          className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-3xs font-extrabold shadow-sm transition-all ${
-                            getCellBgColor(status, false, isSunday)
-                          }`}
-                        >
-                          {getCellIcon(status)}
-                          {getStatusText(status)}
-                        </button>
+                        <>
+                          <button
+                            onMouseDown={(e) => { if (e.button === 0) handlePressStart(emp, selectedDayMobile); }}
+                            onMouseUp={(e) => { if (e.button === 0) handlePressEnd(emp, selectedDayMobile); }}
+                            onMouseLeave={() => handlePressCancel()}
+                            onTouchStart={() => handlePressStart(emp, selectedDayMobile)}
+                            onTouchEnd={() => handlePressEnd(emp, selectedDayMobile)}
+                            onTouchCancel={() => handlePressCancel()}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              openDetailModal(emp, selectedDayMobile);
+                            }}
+                            className={`px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-3xs font-extrabold shadow-sm transition-all select-none ${
+                              getCellBgColor(status, false, isSunday)
+                            }`}
+                            title="Appuyez pour changer, maintenez pour détailler"
+                          >
+                            {getCellIcon(status)}
+                            {getStatusText(status)}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => openDetailModal(emp, selectedDayMobile)}
+                            className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-brand transition-all"
+                            title="Modifier les détails (heure / motif)"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
@@ -543,6 +979,24 @@ export const Attendance: React.FC = () => {
           </div>
         </>
       )}
+
+      {/* Attendance Detail Modal (Popup on hold or Justified requirement) */}
+      <AttendanceDetailModal
+        isOpen={modalState.isOpen}
+        onClose={() => setModalState(prev => ({ ...prev, isOpen: false }))}
+        onSave={async (newStatus, detail) => {
+          if (modalState.employee && modalState.day) {
+            await updateAttendanceRecord(modalState.employee, modalState.day, newStatus, detail);
+          }
+        }}
+        employee={modalState.employee}
+        day={modalState.day}
+        month={selectedMonth}
+        year={selectedYear}
+        initialStatus={modalState.initialStatus}
+        initialDetail={modalState.initialDetail}
+        isMandatoryJustification={modalState.isMandatoryJustification}
+      />
 
     </div>
   );

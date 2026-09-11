@@ -111,7 +111,9 @@ export const DashboardRH: React.FC<DashboardRHProps> = ({ onNavigateToTransactio
       const status = attendance[key];
       
       if (status === 2 && !isSunday) {
-        absentCount++;
+        absentCount += 1;
+      } else if (status === 4 && !isSunday) {
+        absentCount += 0.5;
       }
     }
 
@@ -135,7 +137,9 @@ export const DashboardRH: React.FC<DashboardRHProps> = ({ onNavigateToTransactio
     }
 
     if (status === 1 || status === 3) {
-      presentCount++;
+      presentCount += 1;
+    } else if (status === 4) {
+      presentCount += 0.5;
     }
   });
 

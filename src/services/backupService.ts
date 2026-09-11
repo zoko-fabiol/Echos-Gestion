@@ -24,6 +24,8 @@ export async function backupToJSON(): Promise<void> {
       data.rhAppData = [{ key: 'rh_app_data', value: rhData }];
       data.employees = rhData.employees;
       data.attendance = rhData.attendance;
+      data.attendanceDetails = rhData.attendanceDetails;
+      data.dailyNotes = rhData.dailyNotes;
       data.payrollExtras = rhData.payrollExtras;
       data.visibleSundays = rhData.visibleSundays;
     }
@@ -66,6 +68,8 @@ export async function restoreFromJSON(file: File): Promise<RestoreResult> {
           rhPayload = {
             employees: data.employees || [],
             attendance: data.attendance || {},
+            attendanceDetails: data.attendanceDetails || {},
+            dailyNotes: data.dailyNotes || {},
             payrollExtras: data.payrollExtras || {},
             visibleSundays: data.visibleSundays || []
           };
