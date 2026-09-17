@@ -19,6 +19,7 @@ export const firebaseConfig = {
 
 // Azure Active Directory / Entra ID configuration
 export const MICROSOFT_TENANT_ID = "d64f809a-e0da-4724-abb6-6f2aac3bdef9";
+export const MICROSOFT_CLIENT_ID = "923f3b0a-2e31-4e6a-b59f-0eac502aaf70";
 export const ALLOWED_EMAIL_DOMAINS = ["echosdechezmoi.com"];
 
 // Initialize Firebase App

@@ -491,28 +491,28 @@ export const Transactions: React.FC = () => {
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* 1. Header Toolbar Filters */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-brand" />
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <Calendar className="w-3.5 h-3.5 text-brand ml-2 flex-shrink-0" />
             <select
               value={selectedMonth}
               onChange={e => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value={-1}>Toute l'année</option>
+              <option value={-1} className="dark:bg-slate-900">Toute l'année</option>
               {MONTHS.map((m, idx) => (
-                <option key={idx} value={idx}>{m}</option>
+                <option key={idx} value={idx} className="dark:bg-slate-900">{m}</option>
               ))}
             </select>
-
+            <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
             <select
               value={selectedYear}
               onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              {[2025, 2026, 2027].map(y => <option key={y} value={y}>{y}</option>)}
+              {[2025, 2026, 2027].map(y => <option key={y} value={y} className="dark:bg-slate-900">{y}</option>)}
             </select>
           </div>
 
@@ -520,19 +520,18 @@ export const Transactions: React.FC = () => {
             value={searchTerm}
             onChange={setSearchTerm}
             placeholder="Rechercher..."
-            size="sm"
-            className="w-48 sm:w-60"
+            className="w-44 sm:w-56"
           />
 
           {activeTab === 'expense' && (
-            <>
+            <div className="flex items-center gap-2">
               <select
                 value={expenseCatFilter}
                 onChange={e => setExpenseCatFilter(e.target.value)}
-                className="px-3 py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold focus:outline-none text-slate-700 dark:text-slate-200"
+                className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-bold focus:outline-none text-slate-700 dark:text-slate-200 cursor-pointer shadow-sm max-w-[150px] truncate"
               >
-                <option value="">Toutes catégories</option>
-                {dbExpenseCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+                <option value="" className="dark:bg-slate-900">Toutes catégories</option>
+                {dbExpenseCategories.map(cat => <option key={cat} value={cat} className="dark:bg-slate-900">{cat}</option>)}
               </select>
 
               <div className="relative flex items-center">
@@ -548,24 +547,24 @@ export const Transactions: React.FC = () => {
                 <select
                   value={paymentStatusFilter}
                   onChange={e => setPaymentStatusFilter(e.target.value as any)}
-                  className={`pl-8 pr-3 py-1.5 border rounded-xl text-xs font-semibold focus:outline-none transition-all cursor-pointer ${
+                  className={`pl-8 pr-3 py-2 border rounded-xl text-xs font-bold focus:outline-none transition-all cursor-pointer shadow-sm ${
                     paymentStatusFilter === 'partial'
-                      ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300 font-bold'
+                      ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300'
                       : paymentStatusFilter === 'total'
-                      ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300 font-bold'
-                      : 'bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
+                      ? 'bg-emerald-500/15 border-emerald-500 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200'
                   }`}
                 >
-                  <option value="all">Tous règlements</option>
-                  <option value="partial">Dettes / Restes dus ({metrics.unpaidCount})</option>
-                  <option value="total">Payé totalement</option>
+                  <option value="all" className="dark:bg-slate-900">Tous règlements</option>
+                  <option value="partial" className="dark:bg-slate-900">Dettes ({metrics.unpaidCount})</option>
+                  <option value="total" className="dark:bg-slate-900">Payé totalement</option>
                 </select>
               </div>
-            </>
+            </div>
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <ExportButton
             onPDF={() => {
               if (activeTab === 'expense') {
@@ -585,7 +584,7 @@ export const Transactions: React.FC = () => {
           
           <button
             onClick={activeTab === 'expense' ? openAddExpense : activeTab === 'income' ? openAddIncome : openAddPartner}
-            className="px-4 py-3 bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-sm hover:bg-emerald-900 transition-all flex items-center gap-2 cursor-pointer h-full"
+            className="btn-primary py-2 px-3.5 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl shadow-sm"
           >
             <Plus className="w-4 h-4" />
             <span>Ajouter</span>

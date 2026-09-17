@@ -94,7 +94,7 @@ export const Catalogue = ({ cart, addToCart, onNavigateToCaisse }: CatalogueProp
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* Search and Filters panel */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
         <SearchInput
           value={searchTerm}
@@ -103,27 +103,29 @@ export const Catalogue = ({ cart, addToCart, onNavigateToCaisse }: CatalogueProp
           className="w-full md:max-w-xs"
         />
 
-        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
-          <Filter className="w-4 h-4 text-slate-400 flex-shrink-0 hidden sm:block" />
+        <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+          <Filter className="w-3.5 h-3.5 text-slate-400 ml-2 flex-shrink-0" />
           
           <select
             value={selectedCategory}
             onChange={e => setSelectedCategory(e.target.value)}
-            className="flex-1 sm:flex-initial px-2.5 sm:px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none max-w-full"
+            className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
           >
-            <option value="">Toutes les catégories</option>
-            {dbCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+            <option value="" className="dark:bg-slate-900">Toutes les catégories</option>
+            {dbCategories.map(cat => <option key={cat} value={cat} className="dark:bg-slate-900">{cat}</option>)}
           </select>
+
+          <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
 
           <select
             value={typeFilter}
             onChange={e => setTypeFilter(e.target.value as any)}
-            className="flex-1 sm:flex-initial px-2.5 sm:px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs sm:text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none max-w-full"
+            className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
           >
-            <option value="all">Tous les produits</option>
-            <option value="in_stock">En stock uniquement</option>
-            <option value="finished">Produits finis</option>
-            <option value="raw">Matières premières</option>
+            <option value="all" className="dark:bg-slate-900">Tous les produits</option>
+            <option value="in_stock" className="dark:bg-slate-900">En stock uniquement</option>
+            <option value="finished" className="dark:bg-slate-900">Produits finis</option>
+            <option value="raw" className="dark:bg-slate-900">Matières premières</option>
           </select>
         </div>
 

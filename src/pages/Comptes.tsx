@@ -5,15 +5,22 @@ import { setDocument, deleteDocument, updateDocument } from '../services/firesto
 import { useAuth, hashString } from '../context/AuthContext';
 import { 
   ShieldAlert, UserCheck, UserX, Plus, Edit2, 
-  Trash2, Save, X, Key, Mail, Shield, Eye,
+  Trash2, Save, X, Key, Mail, Shield, Eye, EyeOff, Lock,
   LayoutDashboard, Users, CalendarDays, Coins, 
   LayoutGrid, ShoppingCart, Package, CreditCard, 
   Factory, Settings, Activity, LogIn, LogOut, Download, 
-  Clock, PlusCircle, Search, Filter, Bot, ShieldCheck, AlertTriangle
+  Clock, PlusCircle, Search, Filter, Bot, ShieldCheck, AlertTriangle,
+  Send, Loader2, RefreshCw
 } from 'lucide-react';
 import { showToast } from '../components/ui/Toast';
 import { logAction } from '../services/logService';
 import { Modal } from '../components/ui/Modal';
+import { 
+  createUserInFirebaseAuth, 
+  sendResetPassword,
+  detectAllDuplicates,
+  unifyAccountsForEmail 
+} from '../services/userManagementService';
 
 export const Comptes: React.FC = () => {
   const { currentUser, hasAccess } = useAuth();
@@ -158,7 +165,10 @@ export const Comptes: React.FC = () => {
   const [formName, setFormName] = useState('');
   const [formRole, setFormRole] = useState<'admin' | 'user' | 'lecteur'>('lecteur');
   const [formStatus, setFormStatus] = useState<'active' | 'inactive'>('active');
-  const [formPassword, setFormPassword] = useState(''); // Used to pre-set offline hash
+  const [formPassword, setFormPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isSendingReset, setIsSendingReset] = useState(false);
 
   // Granular Permissions Fields
   const [chatbotEnabled, setChatbotEnabled] = useState(true);
@@ -204,6 +214,8 @@ export const Comptes: React.FC = () => {
     setFormName('');
     setFormStatus('active');
     setFormPassword('');
+    setShowPassword(false);
+    setIsSubmitting(false);
     setChatbotEnabled(true);
     setActivePopover(null);
     handleRoleChange('lecteur');
@@ -222,6 +234,8 @@ export const Comptes: React.FC = () => {
     setFormRole(u.role);
     setFormStatus(u.status);
     setFormPassword('');
+    setShowPassword(false);
+    setIsSubmitting(false);
     setChatbotEnabled(u.permissions?.chatbotEnabled !== false);
     setActivePopover(null);
 
@@ -256,48 +270,150 @@ export const Comptes: React.FC = () => {
     setShowModal(true);
   };
 
+  const handleSendResetEmail = async (email: string) => {
+    if (!email) {
+      showToast('Adresse e-mail requise.', 'warning');
+      return;
+    }
+    setIsSendingReset(true);
+    try {
+      await sendResetPassword(email);
+      showToast(`E-mail de réinitialisation envoyé avec succès à ${email}.`, 'success');
+      await logAction('update', 'comptes', `Envoi d'un e-mail de réinitialisation de mot de passe à ${email}`);
+    } catch (err: any) {
+      showToast(err.message || "Erreur lors de l'envoi de l'e-mail de réinitialisation.", 'error');
+    } finally {
+      setIsSendingReset(false);
+    }
+  };
+
+  // Détection des doublons d'e-mail dans userAccounts
+  const duplicateAccountsMap = useMemo(() => {
+    return detectAllDuplicates(users);
+  }, [users]);
+
+  const [isMergingDuplicates, setIsMergingDuplicates] = useState(false);
+
+  const handleMergeAllDuplicates = async () => {
+    if (duplicateAccountsMap.size === 0) return;
+    setIsMergingDuplicates(true);
+    try {
+      let mergedCount = 0;
+      for (const [email] of duplicateAccountsMap.entries()) {
+        await unifyAccountsForEmail(email);
+        mergedCount++;
+      }
+      showToast(`${mergedCount} compte(s) avec doublons ont été unifiés avec succès !`, 'success');
+    } catch (err: any) {
+      console.error('[handleMergeAllDuplicates] Error:', err);
+      showToast(err.message || 'Erreur lors de la fusion des doublons.', 'error');
+    } finally {
+      setIsMergingDuplicates(false);
+    }
+  };
+
   const saveUser = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formEmail) {
+    const email = formEmail.toLowerCase().trim();
+    if (!email) {
       showToast('Adresse e-mail requise.', 'warning');
       return;
     }
 
-    const uid = modalMode === 'edit' && selectedUser ? selectedUser.uid : `uid_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-    const email = formEmail.toLowerCase().trim();
-
-    let hashedToken = selectedUser?.hashedToken || undefined;
-    if (formPassword) {
-      hashedToken = await hashString(email + formPassword);
+    if (modalMode === 'create') {
+      const existingUser = users.find(u => (u.email || '').toLowerCase().trim() === email);
+      if (existingUser) {
+        showToast(`Un compte existe déjà pour ${email}. Veuillez le modifier au lieu d'en créer un doublon.`, 'warning');
+        return;
+      }
+      if (!formPassword) {
+        showToast('Veuillez définir un mot de passe pour le nouveau compte.', 'warning');
+        return;
+      }
+      if (formPassword.length < 6) {
+        showToast('Le mot de passe doit comporter au moins 6 caractères pour Firebase.', 'warning');
+        return;
+      }
     }
 
-    const payload: UserAccount = {
-      uid,
-      email,
-      displayName: formName.trim() || email.split('@')[0],
-      role: formRole,
-      status: formStatus,
-      hashedToken,
-      createdAt: selectedUser?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-      permissions: formRole === 'admin' ? undefined : {
-        chatbotEnabled,
-        tabs: tabPermissions
+    setIsSubmitting(true);
+
+    try {
+      let uid = selectedUser?.uid;
+
+      if (modalMode === 'create') {
+        // Création officielle sur Firebase Authentication
+        const authResult = await createUserInFirebaseAuth(email, formPassword, formName);
+        uid = authResult.uid;
+      } else if (modalMode === 'edit' && selectedUser) {
+        // Si l'utilisateur avait un UID provisoire local (créé par l'ancienne version) et qu'un mot de passe est renseigné
+        if (selectedUser.uid.startsWith('uid_') && formPassword) {
+          if (formPassword.length < 6) {
+            showToast('Le mot de passe pour lier à Firebase doit comporter au moins 6 caractères.', 'warning');
+            setIsSubmitting(false);
+            return;
+          }
+          try {
+            const authResult = await createUserInFirebaseAuth(email, formPassword, formName);
+            // Supprimer l'ancien document avec l'UID temporaire
+            await deleteDocument('userAccounts', selectedUser.uid);
+            uid = authResult.uid;
+          } catch (authErr: any) {
+            console.warn('[Comptes] Création Firebase Auth pour migration:', authErr);
+            showToast(authErr.message || "Erreur lors de la synchronisation avec Firebase.", 'error');
+            setIsSubmitting(false);
+            return;
+          }
+        }
       }
-    };
 
-    // Save in Firestore
-    await setDocument('userAccounts', uid, payload);
+      if (!uid) {
+        uid = `uid_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+      }
 
-    await logAction(
-      modalMode === 'edit' ? 'update' : 'create',
-      'comptes',
-      `${modalMode === 'edit' ? 'Mise à jour' : 'Création'} du compte de ${payload.email} (Rôle: ${payload.role}, Statut: ${payload.status})`,
-      payload.uid
-    );
+      let hashedToken = selectedUser?.hashedToken || undefined;
+      if (formPassword) {
+        hashedToken = await hashString(email + formPassword);
+      }
 
-    showToast(modalMode === 'edit' ? 'Utilisateur mis à jour !' : 'Nouvel utilisateur créé !', 'success');
-    setShowModal(false);
+      const payload: UserAccount = {
+        uid,
+        email,
+        displayName: formName.trim() || email.split('@')[0],
+        role: formRole,
+        status: formStatus,
+        hashedToken,
+        createdAt: selectedUser?.createdAt || Date.now(),
+        updatedAt: Date.now(),
+        permissions: formRole === 'admin' ? undefined : {
+          chatbotEnabled,
+          tabs: tabPermissions
+        }
+      };
+
+      // Save in Firestore
+      await setDocument('userAccounts', uid, payload);
+
+      await logAction(
+        modalMode === 'edit' ? 'update' : 'create',
+        'comptes',
+        `${modalMode === 'edit' ? 'Mise à jour' : 'Création'} du compte de ${payload.email} (Rôle: ${payload.role}, Statut: ${payload.status})`,
+        payload.uid
+      );
+
+      showToast(
+        modalMode === 'edit' 
+          ? 'Utilisateur mis à jour avec succès !' 
+          : 'Compte créé avec succès sur Firebase Authentication et enregistré !', 
+        'success'
+      );
+      setShowModal(false);
+    } catch (err: any) {
+      console.error('[Comptes] Error saving user:', err);
+      showToast(err.message || 'Erreur lors de l\'enregistrement de l\'utilisateur.', 'error');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const toggleStatus = async (user: UserAccount) => {
@@ -391,8 +507,46 @@ export const Comptes: React.FC = () => {
       </div>
 
       {activeSubTab === 'accounts' ? (
-        /* Grid List of accounts */
-        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden animate-fade-scale">
+        <div className="flex flex-col gap-4 animate-fade-scale">
+          {/* Alerte & action si des doublons sont détectés */}
+          {duplicateAccountsMap.size > 0 && (
+            <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl shrink-0">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                    Comptes en double détectés ({duplicateAccountsMap.size})
+                  </h4>
+                  <p className="text-3xs text-amber-700/80 dark:text-amber-400/80 mt-0.5">
+                    Certains utilisateurs possèdent plusieurs fiches (ex: connexion classique et Microsoft SSO). Vous pouvez les unifier en un seul compte en conservant tous leurs droits.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleMergeAllDuplicates}
+                disabled={isMergingDuplicates}
+                className="btn-primary py-2 px-4 text-xs font-bold flex items-center gap-2 whitespace-nowrap bg-amber-600 hover:bg-amber-700 text-white shadow-sm cursor-pointer disabled:opacity-50 shrink-0"
+              >
+                {isMergingDuplicates ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Unification en cours...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Unifier les comptes en double
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Grid List of accounts */}
+          <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden">
           <div className="overflow-x-auto">
             <table className="w-full min-w-[650px]">
               <thead>
@@ -454,9 +608,22 @@ export const Comptes: React.FC = () => {
                       <td className="table-cell text-center">
                         <div className="flex items-center justify-center gap-1.5">
                           <button
+                            title="Envoyer un e-mail de réinitialisation de mot de passe"
+                            disabled={currentUser?.role !== 'admin' || isSendingReset}
+                            onClick={() => {
+                              if (confirm(`Envoyer un e-mail de réinitialisation de mot de passe à ${u.email} ?`)) {
+                                handleSendResetEmail(u.email);
+                              }
+                            }}
+                            className="p-1 text-slate-400 hover:text-amber-500 transition-colors disabled:opacity-30 cursor-pointer"
+                          >
+                            <Key className="w-4 h-4" />
+                          </button>
+                          <button
                             disabled={!isSelf && currentUser?.role !== 'admin'}
                             onClick={() => openEditModal(u)}
                             className="p-1 text-slate-400 hover:text-brand transition-colors disabled:opacity-30 cursor-pointer"
+                            title="Modifier le compte"
                           >
                             <Edit2 className="w-4 h-4" />
                           </button>
@@ -464,6 +631,7 @@ export const Comptes: React.FC = () => {
                             disabled={isSelf || currentUser?.role !== 'admin'}
                             onClick={() => deleteUser(u)}
                             className="p-1 text-slate-400 hover:text-red-500 transition-colors disabled:opacity-30 cursor-pointer"
+                            title="Supprimer le compte"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -476,6 +644,7 @@ export const Comptes: React.FC = () => {
             </table>
           </div>
         </div>
+      </div>
       ) : (
         /* STYLIZED LOGS TIMELINE PANEL */
         <div className="flex flex-col gap-6 animate-fade-scale">
@@ -610,6 +779,18 @@ export const Comptes: React.FC = () => {
       >
             <form onSubmit={saveUser} className="p-6 flex flex-col gap-4 max-h-[80vh] overflow-y-auto">
               
+              {modalMode === 'edit' && selectedUser?.uid.startsWith('uid_') && (
+                <div className="p-3.5 bg-amber-500/10 border border-amber-500/20 text-amber-700 dark:text-amber-400 rounded-xl text-xs flex gap-2.5 items-start">
+                  <AlertTriangle className="w-4.5 h-4.5 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">Compte non synchronisé avec Firebase Auth</span>.
+                    <p className="mt-0.5 text-3xs text-amber-600 dark:text-amber-300">
+                      Ce compte a été créé sans enregistrement Firebase Authentication. Définissez un mot de passe ci-dessous (min. 6 caractères) et enregistrez pour le créer officiellement sur Firebase Auth.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <label className="form-label">Adresse E-mail de connexion <span className="text-red-500">*</span></label>
                 <div className="relative rounded-xl shadow-sm">
@@ -636,6 +817,37 @@ export const Comptes: React.FC = () => {
                   placeholder="ex. Ibrahim"
                 />
               </div>
+
+              {modalMode === 'create' && (
+                <div>
+                  <label className="form-label">
+                    Mot de passe du compte <span className="text-red-500">*</span>
+                  </label>
+                  <div className="relative rounded-xl shadow-sm">
+                    <Lock className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      value={formPassword}
+                      onChange={e => setFormPassword(e.target.value)}
+                      className="form-input pl-10 pr-10 font-mono"
+                      placeholder="Minimum 6 caractères"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                      title={showPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-4xs text-slate-400 mt-1">
+                    Ce mot de passe permettra à l'utilisateur de se connecter immédiatement en ligne (Firebase Authentication) ainsi qu'en mode hors-ligne.
+                  </p>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-4">
                 <div>
@@ -857,26 +1069,79 @@ export const Comptes: React.FC = () => {
                 </div>
               )}
 
-              <div>
-                <label className="form-label">Mot de passe pour connexion hors ligne (Optionnel)</label>
-                <div className="relative rounded-xl shadow-sm">
-                  <Key className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    value={formPassword}
-                    onChange={e => setFormPassword(e.target.value)}
-                    className="form-input pl-10 font-mono"
-                    placeholder="Saisir pour réinitialiser le token hors-ligne"
-                  />
+              {modalMode === 'edit' && (
+                <div className="border-t border-slate-100 dark:border-slate-800/80 pt-4 flex flex-col gap-2">
+                  <label className="form-label">Nouveau mot de passe (Optionnel)</label>
+                  <div className="relative rounded-xl shadow-sm">
+                    <Lock className="w-5 h-5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      minLength={6}
+                      value={formPassword}
+                      onChange={e => setFormPassword(e.target.value)}
+                      className="form-input pl-10 pr-10 font-mono"
+                      placeholder="Laisser vide pour ne pas modifier"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword(!showPassword)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                      title={showPassword ? "Masquer le mot de passe" : "Afficher le mot de passe"}
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-4xs text-slate-400">
+                    Laissez vide pour conserver le mot de passe actuel. Si vous le modifiez, le token de sécurité hors-ligne sera mis à jour.
+                  </p>
+
+                  <div className="mt-2 pt-2 border-t border-dashed border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                    <div className="text-4xs text-slate-400">
+                      L'utilisateur a oublié son mot de passe en ligne ?
+                    </div>
+                    <button
+                      type="button"
+                      disabled={isSendingReset}
+                      onClick={() => handleSendResetEmail(formEmail)}
+                      className="btn-secondary py-1.5 px-3 text-xs flex items-center gap-1.5 hover:text-brand transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isSendingReset ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5 text-brand" />
+                      )}
+                      Envoyer le lien de réinitialisation
+                    </button>
+                  </div>
                 </div>
-                <p className="text-4xs text-slate-400 mt-1">
-                  Requis pour valider le hachage SHA-256 local et permettre la connexion en cas de coupure internet.
-                </p>
-              </div>
+              )}
 
               <div className="flex gap-3 justify-end border-t border-slate-100 dark:border-slate-800/80 pt-4 mt-2">
-                <button type="button" onClick={() => setShowModal(false)} className="btn-secondary">Annuler</button>
-                <button type="submit" className="btn-primary"><Save className="w-4 h-4" /> Sauvegarder</button>
+                <button 
+                  type="button" 
+                  disabled={isSubmitting} 
+                  onClick={() => setShowModal(false)} 
+                  className="btn-secondary"
+                >
+                  Annuler
+                </button>
+                <button 
+                  type="submit" 
+                  disabled={isSubmitting} 
+                  className="btn-primary flex items-center gap-2"
+                >
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {modalMode === 'create' ? 'Création sur Firebase...' : 'Enregistrement...'}
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-4 h-4" />
+                      {modalMode === 'create' ? 'Créer le compte' : 'Sauvegarder'}
+                    </>
+                  )}
+                </button>
               </div>
 
             </form>

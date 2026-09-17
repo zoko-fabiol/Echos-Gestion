@@ -412,10 +412,10 @@ export const Employees: React.FC = () => {
       </div>
       
       {/* Action Header panel */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
         {/* Search & Filters */}
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
           <SearchInput
             value={searchTerm}
             onChange={setSearchTerm}
@@ -423,25 +423,25 @@ export const Employees: React.FC = () => {
             className="flex-1 max-w-xs min-w-[200px]"
           />
 
-          <div className="flex items-center gap-2">
-            <Filter className="w-4 h-4 text-slate-400" />
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <Filter className="w-3.5 h-3.5 text-slate-400 ml-2" />
             <select
               value={filterSite}
               onChange={e => setFilterSite(e.target.value)}
-              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm focus:outline-none text-slate-700 dark:text-slate-200"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="">Tous les sites</option>
-              {SITES.map(site => <option key={site} value={site}>{site}</option>)}
+              <option value="" className="dark:bg-slate-900">Tous les sites</option>
+              {SITES.map(site => <option key={site} value={site} className="dark:bg-slate-900">{site}</option>)}
             </select>
-
+            <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
             <select
               value={filterType}
               onChange={e => setFilterType(e.target.value as any)}
-              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm focus:outline-none text-slate-700 dark:text-slate-200"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value="all">Tous les contrats</option>
-              <option value="permanent">Permanent</option>
-              <option value="temporaire">Temporaire</option>
+              <option value="all" className="dark:bg-slate-900">Tous les contrats</option>
+              <option value="permanent" className="dark:bg-slate-900">Permanent</option>
+              <option value="temporaire" className="dark:bg-slate-900">Temporaire</option>
             </select>
           </div>
         </div>
@@ -452,7 +452,7 @@ export const Employees: React.FC = () => {
             <>
               <button
                 onClick={() => fileInputRef.current?.click()}
-                className="btn-secondary py-2 px-3 text-sm flex items-center gap-1.5"
+                className="btn-secondary py-2 px-3 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl"
                 title="Importer depuis Excel"
               >
                 <Upload className="w-4 h-4" />
@@ -479,9 +479,9 @@ export const Employees: React.FC = () => {
           />
 
           {hasAccess('employes', 'add') && (
-            <button onClick={openAddModal} className="btn-primary py-2 px-3 text-sm flex items-center gap-1.5">
+            <button onClick={openAddModal} className="btn-primary py-2 px-3.5 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl shadow-sm">
               <Plus className="w-4 h-4" />
-              Ajouter
+              <span>Ajouter</span>
             </button>
           )}
         </div>

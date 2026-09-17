@@ -319,9 +319,9 @@ export const Stock: React.FC = () => {
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* Search & Site action bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
         
-        <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
           <SearchInput
             value={searchTerm}
             onChange={setSearchTerm}
@@ -329,42 +329,42 @@ export const Stock: React.FC = () => {
             className="flex-1 max-w-xs min-w-[180px]"
           />
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Filter className="w-4 h-4 text-slate-400 flex-shrink-0" />
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <Filter className="w-3.5 h-3.5 text-slate-400 ml-2 flex-shrink-0" />
             <select
               value={categoryFilter}
               onChange={e => setCategoryFilter(e.target.value)}
-              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm focus:outline-none text-slate-700 dark:text-slate-200 max-w-[160px] truncate"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[150px] truncate"
             >
-              <option value="">Catégories</option>
-              {dbCategories.map(cat => <option key={cat} value={cat}>{cat}</option>)}
+              <option value="" className="dark:bg-slate-900">Catégories</option>
+              {dbCategories.map(cat => <option key={cat} value={cat} className="dark:bg-slate-900">{cat}</option>)}
             </select>
-
+            <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
             <select
               value={typeFilter}
               onChange={e => setTypeFilter(e.target.value as any)}
-              className="px-3 py-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm focus:outline-none text-slate-700 dark:text-slate-200 max-w-[170px] truncate"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer max-w-[170px] truncate"
             >
-              <option value="all">Tous les produits</option>
-              <option value="finished">Produits Finis (Tous)</option>
-              <option value="finished_in_stock">PF en Stock</option>
-              <option value="raw">Matières Prem. (Toutes)</option>
-              <option value="raw_in_stock">MP en Stock</option>
-              <option value="alert">Stocks Bas (Alertes)</option>
+              <option value="all" className="dark:bg-slate-900">Tous les produits</option>
+              <option value="finished" className="dark:bg-slate-900">Produits Finis (Tous)</option>
+              <option value="finished_in_stock" className="dark:bg-slate-900">PF en Stock</option>
+              <option value="raw" className="dark:bg-slate-900">Matières Prem. (Toutes)</option>
+              <option value="raw_in_stock" className="dark:bg-slate-900">MP en Stock</option>
+              <option value="alert" className="dark:bg-slate-900">Stocks Bas (Alertes)</option>
             </select>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+        <div className="flex items-center gap-2 flex-shrink-0">
           {hasAccess('stock', 'add') && (
             <>
               <button
                 onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer"
+                className="btn-secondary py-2 px-3 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl"
                 title="Importer depuis Excel"
               >
                 <Upload className="w-4 h-4 text-brand" />
-                <span className="leading-tight">Importer</span>
+                <span className="hidden sm:inline">Importer</span>
               </button>
               <input
                 ref={fileInputRef}
@@ -384,7 +384,7 @@ export const Stock: React.FC = () => {
           {hasAccess('stock', 'add') && (
             <button 
               onClick={openAddModal} 
-              className="px-4 py-3 bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-sm hover:bg-emerald-900 transition-all flex items-center gap-2 cursor-pointer h-full"
+              className="btn-primary py-2 px-3.5 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl shadow-sm"
             >
               <Plus className="w-4 h-4" />
               <span>Ajouter</span>

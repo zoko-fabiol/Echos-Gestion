@@ -181,35 +181,36 @@ export const Salaires: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-fade-scale">
       
-      {/* Filters Header bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          
-          <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4 text-brand" />
+      {/* Modern Unified Toolbar: Context, Filters & Export */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-4 sm:p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3.5">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
+          {/* Site selector badge */}
+          <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm shrink-0">
+            <MapPin className="w-4 h-4 text-brand shrink-0" />
             <select
               value={selectedSite}
               onChange={e => setSelectedSite(e.target.value)}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
+              className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               {SITES.map(site => <option key={site} value={site}>{site}</option>)}
             </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-brand" />
+          {/* Month & Year combo selector */}
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm shrink-0">
+            <Calendar className="w-4 h-4 text-brand shrink-0" />
             <select
               value={selectedMonth}
               onChange={e => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
+              className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               {MONTHS.map((m, idx) => <option key={idx} value={idx}>{m}</option>)}
             </select>
-
+            <span className="text-slate-300 dark:text-slate-700 font-bold">/</span>
             <select
               value={selectedYear}
               onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none shadow-sm"
+              className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
               {[selectedYear - 1, selectedYear, selectedYear + 1].map(y => (
                 <option key={y} value={y}>{y}</option>
@@ -217,18 +218,23 @@ export const Salaires: React.FC = () => {
             </select>
           </div>
 
+          {/* Search input */}
           <SearchInput
             value={searchTerm}
             onChange={setSearchTerm}
             placeholder="Rechercher un employé..."
             size="sm"
-            className="w-48 sm:w-60"
+            className="w-full sm:w-56"
           />
         </div>
 
-        <ExportButton
-          onPDF={() => exportPayrollPDF(filteredPayroll)}
-        />
+        {/* Export action */}
+        <div className="flex items-center gap-2 shrink-0">
+          <ExportButton
+            onPDF={() => exportPayrollPDF(filteredPayroll)}
+            pdfLabel="Bulletins Salaires (PDF)"
+          />
+        </div>
       </div>
 
       {/* Totals panel cards */}

@@ -144,8 +144,9 @@ ipcMain.handle('clear-app-cache', async () => {
 ipcMain.handle('microsoft-login', async () => {
   return new Promise((resolve) => {
     const tenantId = "d64f809a-e0da-4724-abb6-6f2aac3bdef9";
+    const clientId = "923f3b0a-2e31-4e6a-b59f-0eac502aaf70";
     const redirectUri = encodeURIComponent("https://echo-gestion-d2fd2.firebaseapp.com/__/auth/handler");
-    const authUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize?client_id=1:959654285593:web:8920fd9218b866150d3588&response_type=id_token+token&redirect_uri=${redirectUri}&scope=openid+email+profile+User.Read&response_mode=fragment&prompt=select_account`;
+    const authUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/authorize?client_id=${clientId}&response_type=id_token+token&redirect_uri=${redirectUri}&scope=openid+email+profile+User.Read&response_mode=fragment&prompt=select_account`;
     const iconPath = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
     const authWindow = new BrowserWindow({
@@ -166,19 +167,36 @@ ipcMain.handle('microsoft-login', async () => {
     let resolved = false;
 
     const handleUrlChange = (newUrl) => {
+      if (!newUrl || resolved) return;
+
       if (newUrl.includes('id_token=') || newUrl.includes('access_token=')) {
         resolved = true;
-        const hash = newUrl.split('#')[1] || '';
-        const params = new URLSearchParams(hash);
+        const hashIndex = newUrl.indexOf('#');
+        const queryIndex = newUrl.indexOf('?');
+        const rawParams = hashIndex !== -1 ? newUrl.substring(hashIndex + 1) : (queryIndex !== -1 ? newUrl.substring(queryIndex + 1) : '');
+        const params = new URLSearchParams(rawParams);
         const idToken = params.get('id_token');
         const accessToken = params.get('access_token');
         resolve({ idToken, accessToken });
-        authWindow.close();
+        try { authWindow.close(); } catch {}
+      } else if (newUrl.includes('error=') && (newUrl.includes('firebaseapp.com') || newUrl.includes('login.microsoftonline.com'))) {
+        resolved = true;
+        try {
+          const urlObj = new URL(newUrl);
+          const errorDesc = urlObj.searchParams.get('error_description') || urlObj.hash || 'Erreur lors de la connexion Microsoft.';
+          resolve({ error: errorDesc });
+        } catch {
+          resolve({ error: 'Erreur lors de la connexion Microsoft.' });
+        }
+        try { authWindow.close(); } catch {}
       }
     };
 
     authWindow.webContents.on('will-navigate', (_, url) => handleUrlChange(url));
+    authWindow.webContents.on('will-redirect', (_, url) => handleUrlChange(url));
     authWindow.webContents.on('did-redirect-navigation', (_, url) => handleUrlChange(url));
+    authWindow.webContents.on('did-navigate', (_, url) => handleUrlChange(url));
+    authWindow.webContents.on('did-navigate-in-page', (_, url) => handleUrlChange(url));
 
     authWindow.on('closed', () => {
       if (!resolved) {

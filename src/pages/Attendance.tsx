@@ -34,8 +34,16 @@ export const Attendance: React.FC = () => {
   const [selectedYear, setSelectedYear] = useState(new Date().getFullYear());
   const [showSundays, setShowSundays] = useState(false);
   
-  // Mobile Day Selector State
-  const [selectedDayMobile, setSelectedDayMobile] = useState(new Date().getDate());
+  // Unified Day Selector State (Synchronisation totale entre le pointage journalier et la note journalière)
+  const [selectedDay, setSelectedDay] = useState<number>(() => {
+    const today = new Date();
+    return (today.getFullYear() === new Date().getFullYear() && today.getMonth() === new Date().getMonth()) ? today.getDate() : 1;
+  });
+  const selectedDayMobile = selectedDay;
+  const setSelectedDayMobile = setSelectedDay;
+  const noteDay = selectedDay;
+  const setNoteDay = setSelectedDay;
+
   const [mobileDisplayMode, setMobileDisplayMode] = useState<'daily' | 'grid'>('daily');
 
   // Modal State for Detailed Attendance Entry
@@ -59,10 +67,6 @@ export const Attendance: React.FC = () => {
   const isLongPressActiveRef = useRef(false);
 
   // --- NOTE JOURNALIÈRE STATE (OPTIONNELLE) ---
-  const [noteDay, setNoteDay] = useState<number>(() => {
-    const today = new Date();
-    return (today.getFullYear() === selectedYear && today.getMonth() === selectedMonth) ? today.getDate() : 1;
-  });
   const [isNoteExpanded, setIsNoteExpanded] = useState<boolean>(false);
   const currentNoteKey = `${selectedSite}_${selectedYear}-${selectedMonth}-${noteDay}`;
   const [noteDraft, setNoteDraft] = useState<string>('');
@@ -91,19 +95,12 @@ export const Attendance: React.FC = () => {
     );
   }, [activeEmployees, searchTerm]);
 
-  // Adjust Mobile Selected Day if out of bounds
+  // Adjust Selected Day if out of bounds
   useEffect(() => {
-    if (selectedDayMobile > daysInMonth) {
-      setSelectedDayMobile(daysInMonth);
+    if (selectedDay > daysInMonth) {
+      setSelectedDay(daysInMonth);
     }
-  }, [daysInMonth, selectedDayMobile]);
-
-  // Adjust Note Day if out of bounds
-  useEffect(() => {
-    if (noteDay > daysInMonth) {
-      setNoteDay(daysInMonth);
-    }
-  }, [daysInMonth, noteDay]);
+  }, [daysInMonth, selectedDay]);
 
   // Sync draft when noteKey or dailyNotes updates
   useEffect(() => {
@@ -181,6 +178,53 @@ export const Attendance: React.FC = () => {
     // Defaults: Raw/Temporaires default Absent/Justified (3), CDI/Permanent default Present (1)
     return emp.type === 'temporaire' ? 3 : 1;
   };
+
+  // Monthly employee stats map (Presences, Absences, HalfDays, Justifies, Rate)
+  const employeeStatsMap = useMemo(() => {
+    const map: Record<string, { presences: number; absences: number; halfDays: number; justifies: number; rate: number }> = {};
+    displayedEmployees.forEach(emp => {
+      let presences = 0;
+      let absences = 0;
+      let halfDays = 0;
+      let justifies = 0;
+
+      for (let d = 1; d <= daysInMonth; d++) {
+        const isSunday = new Date(selectedYear, selectedMonth, d).getDay() === 0;
+        const isSundayVisible = showSundays || visibleSundays.includes(`${selectedYear}-${selectedMonth}-${d}`);
+        if (isSunday && !isSundayVisible) continue;
+        if (isBeforeStart(emp, d) || isDismissed(emp, d)) continue;
+
+        const status = resolveStatus(emp, d);
+        if (status === 1) presences++;
+        else if (status === 2) absences++;
+        else if (status === 4) halfDays++;
+        else if (status === 3) justifies++;
+      }
+
+      const totalDays = presences + absences + halfDays + justifies;
+      const rate = totalDays > 0 ? Math.round(((presences + halfDays * 0.5) / totalDays) * 100) : 0;
+      map[emp.id] = { presences, absences, halfDays, justifies, rate };
+    });
+    return map;
+  }, [displayedEmployees, daysInMonth, selectedYear, selectedMonth, showSundays, visibleSundays, attendance]);
+
+  // Daily totals per column
+  const dailyTotals = useMemo(() => {
+    const totals: Record<number, { presents: number; absents: number; halfDays: number; justifies: number }> = {};
+    for (let d = 1; d <= daysInMonth; d++) {
+      let p = 0, a = 0, h = 0, j = 0;
+      displayedEmployees.forEach(emp => {
+        if (isBeforeStart(emp, d) || isDismissed(emp, d)) return;
+        const status = resolveStatus(emp, d);
+        if (status === 1) p++;
+        else if (status === 2) a++;
+        else if (status === 4) h++;
+        else if (status === 3) j++;
+      });
+      totals[d] = { presents: p, absents: a, halfDays: h, justifies: j };
+    }
+    return totals;
+  }, [displayedEmployees, daysInMonth, selectedYear, selectedMonth, attendance]);
 
   // --- SAVE RECORD ACTION ---
 
@@ -335,24 +379,26 @@ export const Attendance: React.FC = () => {
   // --- RENDERING HELPERS ---
 
   const getCellBgColor = (status: number, isInactive: boolean, isSunday: boolean) => {
-    if (isInactive) return 'bg-slate-100 dark:bg-slate-900/60 text-slate-400 cursor-not-allowed';
-    if (isSunday) return status === 2 ? 'bg-red-50 dark:bg-red-950/20 text-red-600' : 'bg-yellow-50/40 dark:bg-yellow-950/10 text-slate-800 dark:text-slate-200';
+    if (isInactive) return 'bg-slate-100/50 dark:bg-slate-900/40 text-slate-300 dark:text-slate-600 cursor-not-allowed border border-transparent';
+    if (isSunday && status === 2) return 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-300/40 dark:border-red-800/40 shadow-2xs';
+    if (isSunday && status === 3) return 'bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-300/40 dark:border-amber-800/40 shadow-2xs';
+    if (isSunday && status !== 1) return 'bg-slate-100/60 dark:bg-slate-800/30 text-slate-400 dark:text-slate-500 border border-transparent';
     
     switch (status) {
-      case 1: return 'bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/50 dark:border-emerald-800/40';
-      case 2: return 'bg-red-500/10 hover:bg-red-500/20 text-red-600 dark:text-red-400 border border-red-200/50 dark:border-red-800/40';
-      case 4: return 'bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200/50 dark:border-indigo-800/40';
-      case 3: return 'bg-amber-500/10 hover:bg-amber-500/20 text-amber-600 dark:text-amber-400 border border-amber-200/50 dark:border-amber-800/40';
-      default: return 'bg-slate-50 dark:bg-slate-900';
+      case 1: return 'bg-emerald-500/15 hover:bg-emerald-500/25 active:scale-95 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 dark:border-emerald-500/40 shadow-2xs';
+      case 2: return 'bg-red-500/15 hover:bg-red-500/25 active:scale-95 text-red-600 dark:text-red-300 border border-red-500/30 dark:border-red-500/40 shadow-2xs';
+      case 4: return 'bg-indigo-500/15 hover:bg-indigo-500/25 active:scale-95 text-indigo-700 dark:text-indigo-300 border border-indigo-500/30 dark:border-indigo-500/40 shadow-2xs';
+      case 3: return 'bg-amber-500/15 hover:bg-amber-500/25 active:scale-95 text-amber-700 dark:text-amber-300 border border-amber-500/30 dark:border-amber-500/40 shadow-2xs';
+      default: return 'bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800';
     }
   };
 
   const getCellIcon = (status: number) => {
     switch (status) {
-      case 1: return <Check className="w-3.5 h-3.5 mx-auto" />;
-      case 2: return <X className="w-3.5 h-3.5 mx-auto" />;
-      case 4: return <Clock className="w-3.5 h-3.5 mx-auto text-indigo-600 dark:text-indigo-400" />;
-      case 3: return <AlertTriangle className="w-3.5 h-3.5 mx-auto" />;
+      case 1: return <Check className="w-3.5 h-3.5 stroke-[2.5]" />;
+      case 2: return <X className="w-3.5 h-3.5 stroke-[2.5]" />;
+      case 4: return <span className="font-black text-xs font-sans">½</span>;
+      case 3: return <span className="font-black text-xs font-sans">J</span>;
       default: return null;
     }
   };
@@ -389,71 +435,128 @@ export const Attendance: React.FC = () => {
   return (
     <div className="flex flex-col gap-6 animate-fade-scale">
       
-      {/* Search & Site selection bar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2">
-            <MapPin className="w-4 h-4 text-brand" />
-            <select
-              value={selectedSite}
-              onChange={e => setSelectedSite(e.target.value)}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              {SITES.map(site => <option key={site} value={site}>{site}</option>)}
-            </select>
+      {/* Modern Unified Toolbar: Context, Filters & Exports */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-4 sm:p-5 rounded-2xl shadow-sm flex flex-col gap-3.5">
+        {/* Top Row: Primary Context (Site, Month, Year) & Export Actions */}
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800/60">
+          {/* Context selectors (Site + Period) */}
+          <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+            {/* Site selector badge */}
+            <div className="flex items-center gap-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm">
+              <MapPin className="w-4 h-4 text-brand shrink-0" />
+              <select
+                value={selectedSite}
+                onChange={e => setSelectedSite(e.target.value)}
+                className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {SITES.map(site => <option key={site} value={site}>{site}</option>)}
+              </select>
+            </div>
+
+            {/* Month & Year combo selector */}
+            <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 shadow-sm">
+              <Calendar className="w-4 h-4 text-brand shrink-0" />
+              <select
+                value={selectedMonth}
+                onChange={e => setSelectedMonth(Number(e.target.value))}
+                className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {MONTHS.map((m, idx) => <option key={idx} value={idx}>{m}</option>)}
+              </select>
+              <span className="text-slate-300 dark:text-slate-700 font-bold">/</span>
+              <select
+                value={selectedYear}
+                onChange={e => setSelectedYear(Number(e.target.value))}
+                className="bg-transparent text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                {[selectedYear - 1, selectedYear, selectedYear + 1].map(y => (
+                  <option key={y} value={y}>{y}</option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-brand" />
-            <select
-              value={selectedMonth}
-              onChange={e => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              {MONTHS.map((m, idx) => <option key={idx} value={idx}>{m}</option>)}
-            </select>
+          {/* Export Actions: Clean Horizontal Row */}
+          {activeEmployees.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => exportAttendanceTodayPDF({ 
+                  site: selectedSite, 
+                  day: noteDay, 
+                  month: selectedMonth, 
+                  year: selectedYear 
+                })}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                title="Exporter la feuille de présence du jour sélectionné"
+              >
+                <Calendar className="w-4 h-4 text-brand shrink-0" />
+                <span>Présence Jour (PDF)</span>
+              </button>
 
-            <select
-              value={selectedYear}
-              onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold shadow-sm text-slate-700 dark:text-slate-200 focus:outline-none"
-            >
-              {[selectedYear - 1, selectedYear, selectedYear + 1].map(y => (
-                <option key={y} value={y}>{y}</option>
-              ))}
-            </select>
-          </div>
+              <button
+                type="button"
+                onClick={() => exportAttendancePDF({ 
+                  year: selectedYear, 
+                  month: selectedMonth, 
+                  site: selectedSite 
+                })}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                title="Exporter la grille mensuelle complète en PDF"
+              >
+                <FileText className="w-4 h-4 text-red-500 shrink-0" />
+                <span>Rapport Mois (PDF)</span>
+              </button>
 
-          {/* Quick employee search */}
-          <SearchInput
-            value={searchTerm}
-            onChange={setSearchTerm}
-            placeholder="Filtrer un employé..."
-            size="sm"
-            className="w-44 sm:w-56"
-          />
+              <button
+                type="button"
+                onClick={() => exportAttendanceXLSX({ year: selectedYear, month: selectedMonth })}
+                className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2 cursor-pointer whitespace-nowrap"
+                title="Exporter la grille mensuelle en tableur Excel (.xlsx)"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>Rapport Mois (Excel)</span>
+              </button>
+            </div>
+          )}
+        </div>
 
-          <div className="flex items-center gap-2.5 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 select-none">
-            <span>Afficher les dimanches</span>
-            <button
-              type="button"
-              onClick={() => setShowSundays(!showSundays)}
-              className={`w-9 h-5.5 rounded-full p-0.5 transition-all duration-300 ${
-                showSundays ? 'bg-brand' : 'bg-slate-300 dark:bg-slate-800'
-              }`}
-            >
-              <div className={`w-4.5 h-4.5 rounded-full bg-white shadow-sm transition-transform duration-300 ${
-                showSundays ? 'translate-x-3.5' : 'translate-x-0'
-              }`} />
-            </button>
+        {/* Bottom Row: Search, Options & View Toggle */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* Quick employee search */}
+            <SearchInput
+              value={searchTerm}
+              onChange={setSearchTerm}
+              placeholder="Filtrer un employé..."
+              size="sm"
+              className="w-full sm:w-64"
+            />
+
+            {/* Toggle Sundays */}
+            <div className="flex items-center gap-2 px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 select-none">
+              <span>Dimanches</span>
+              <button
+                type="button"
+                onClick={() => setShowSundays(!showSundays)}
+                className={`w-8 h-4.5 rounded-full p-0.5 transition-all duration-300 cursor-pointer ${
+                  showSundays ? 'bg-brand' : 'bg-slate-300 dark:bg-slate-800'
+                }`}
+                title={showSundays ? "Masquer les dimanches non travaillés" : "Afficher les dimanches"}
+              >
+                <div className={`w-3.5 h-3.5 rounded-full bg-white shadow-sm transition-transform duration-300 ${
+                  showSundays ? 'translate-x-3.5' : 'translate-x-0'
+                }`} />
+              </button>
+            </div>
           </div>
 
           {/* Mobile Display Mode Selector */}
-          <div className="flex lg:hidden bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border dark:border-slate-850">
+          <div className="flex lg:hidden self-start sm:self-auto bg-slate-100 dark:bg-slate-950 p-1 rounded-xl border dark:border-slate-850">
             <button
               type="button"
               onClick={() => setMobileDisplayMode('daily')}
-              className={`py-1 px-3 text-3xs font-bold rounded-lg transition-all ${
+              className={`py-1.5 px-3 text-3xs font-bold rounded-lg transition-all cursor-pointer ${
                 mobileDisplayMode === 'daily'
                   ? 'bg-white dark:bg-slate-800 text-brand shadow-sm'
                   : 'text-slate-500 hover:text-slate-750 dark:hover:text-slate-300'
@@ -464,7 +567,7 @@ export const Attendance: React.FC = () => {
             <button
               type="button"
               onClick={() => setMobileDisplayMode('grid')}
-              className={`py-1 px-3 text-3xs font-bold rounded-lg transition-all ${
+              className={`py-1.5 px-3 text-3xs font-bold rounded-lg transition-all cursor-pointer ${
                 mobileDisplayMode === 'grid'
                   ? 'bg-white dark:bg-slate-800 text-brand shadow-sm'
                   : 'text-slate-500 hover:text-slate-750 dark:hover:text-slate-300'
@@ -474,49 +577,6 @@ export const Attendance: React.FC = () => {
             </button>
           </div>
         </div>
-
-        {activeEmployees.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={() => exportAttendanceTodayPDF({ 
-                site: selectedSite, 
-                day: noteDay, 
-                month: selectedMonth, 
-                year: selectedYear 
-              })}
-              className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2"
-            >
-              <Calendar className="w-4 h-4 text-brand" />
-              <span className="text-left leading-tight">
-                Présence du<br/>Jour (PDF)
-              </span>
-            </button>
-
-            <button
-              onClick={() => exportAttendancePDF({ 
-                year: selectedYear, 
-                month: selectedMonth, 
-                site: selectedSite 
-              })}
-              className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2"
-            >
-              <FileText className="w-4 h-4 text-red-500" />
-              <span className="text-left leading-tight">
-                Rapport<br/>Mensuel (PDF)
-              </span>
-            </button>
-
-            <button
-              onClick={() => exportAttendanceXLSX({ year: selectedYear, month: selectedMonth })}
-              className="px-3.5 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-xs font-semibold shadow-sm text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-900 transition-all flex items-center gap-2"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-650" />
-              <span className="text-left leading-tight">
-                Rapport<br/>Mensuel (Excel)
-              </span>
-            </button>
-          </div>
-        )}
       </div>
 
       {/* SECTION NOTE JOURNALIÈRE (OPTIONNELLE) */}
@@ -700,13 +760,59 @@ export const Attendance: React.FC = () => {
       ) : (
         <>
           {/* GRID DISPLAY (Visible on large screen, or on small screen if display mode is 'grid') */}
-          <div className={`${mobileDisplayMode === 'grid' ? 'block' : 'hidden lg:block'} bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden`}>
-            <div className="overflow-x-auto max-w-full">
-              <table className="w-full border-collapse">
+          <div className={`${mobileDisplayMode === 'grid' ? 'block' : 'hidden lg:block'} bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 rounded-2xl shadow-sm overflow-hidden`}>
+            
+            {/* Table Subheader & Legend */}
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 px-4 py-3 bg-slate-50/80 dark:bg-slate-950/60 border-b border-slate-200/80 dark:border-slate-800">
+              <div className="flex items-center gap-2.5">
+                <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-brand flex items-center justify-center font-bold">
+                  <CalendarDays className="w-4 h-4 text-brand" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-bold text-slate-800 dark:text-white flex items-center gap-2">
+                    <span>Grille Mensuelle</span>
+                    <span className="text-slate-400 font-normal">•</span>
+                    <span className="text-brand font-extrabold">{MONTHS[selectedMonth]} {selectedYear}</span>
+                  </h4>
+                  <span className="text-4xs text-slate-400 font-medium">
+                    {displayedEmployees.length} employé{displayedEmployees.length > 1 ? 's' : ''} sur le site {selectedSite}
+                  </span>
+                </div>
+              </div>
+
+              {/* Status Chips Legend */}
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-3xs font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                  <Check className="w-3 h-3 stroke-[3]" />
+                  <span>Présent (1)</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-red-500/10 text-red-600 dark:text-red-300 border border-red-500/25">
+                  <X className="w-3 h-3 stroke-[3]" />
+                  <span>Absent (2)</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 border border-indigo-500/25">
+                  <span className="font-black text-3xs">½</span>
+                  <span>Demi-j. (4)</span>
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 border border-amber-500/25">
+                  <span className="font-black text-3xs">J</span>
+                  <span>Justifié (3)</span>
+                </span>
+              </div>
+            </div>
+
+            {/* Scrollable Table */}
+            <div className="overflow-x-auto max-w-full scrollbar-thin">
+              <table className="w-full border-separate border-spacing-0">
                 <thead>
-                  <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-100 dark:border-slate-800">
-                    <th className="px-4 py-4 text-left text-xs font-bold text-slate-500 dark:text-slate-400 uppercase sticky left-0 bg-slate-50 dark:bg-slate-900 z-10 w-44">
-                      Employé
+                  <tr className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200/80 dark:border-slate-800">
+                    <th className="px-3.5 pt-4 pb-2 text-left text-xs font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider sticky left-0 bg-slate-50 dark:bg-slate-900 z-20 w-48 sm:w-56 border-b border-r border-slate-200/80 dark:border-slate-800 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_10px_-2px_rgba(0,0,0,0.35)]">
+                      <div className="flex items-center justify-between">
+                        <span>Employé</span>
+                        <span className="text-4xs font-mono font-bold text-slate-400 bg-white dark:bg-slate-800 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700">
+                          {displayedEmployees.length}
+                        </span>
+                      </div>
                     </th>
                     {Array.from({ length: daysInMonth }, (_, i) => {
                       const day = i + 1;
@@ -720,6 +826,7 @@ export const Attendance: React.FC = () => {
                       const nextSundayKey = `${selectedYear}-${selectedMonth}-${day + 1}`;
                       const isNextSundayVisible = visibleSundays.includes(nextSundayKey);
                       const isDayToday = isToday(day);
+                      const isSelected = day === selectedDay;
                       const dayNoteKey = `${selectedSite}_${selectedYear}-${selectedMonth}-${day}`;
                       const hasDayNote = !!dailyNotes[dayNoteKey];
 
@@ -727,65 +834,107 @@ export const Attendance: React.FC = () => {
                         <th 
                           key={day} 
                           onClick={() => {
-                            setNoteDay(day);
+                            setSelectedDay(day);
                             setIsNoteExpanded(true);
                           }}
-                          className={`px-1 py-4 text-center text-xs font-bold w-9 border-l border-slate-100 dark:border-slate-800/80 relative group cursor-pointer transition-colors ${
-                            isDayToday 
-                              ? 'bg-amber-100 dark:bg-amber-950/40 text-amber-900 dark:text-amber-300 ring-2 ring-amber-500 font-extrabold z-10' 
-                              : isSunday ? 'text-red-500 bg-red-50/20 dark:bg-red-950/10' : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          className={`w-9 min-w-[36px] max-w-[40px] px-0.5 py-2 text-center text-xs font-bold border-b border-r border-slate-200/60 dark:border-slate-800/80 relative group cursor-pointer transition-colors select-none ${
+                            isSelected 
+                              ? 'bg-amber-500/15 dark:bg-amber-500/20 text-amber-900 dark:text-amber-300 border-b-2 border-b-amber-500 font-extrabold z-10' 
+                              : isSunday ? 'text-red-500 bg-red-50/30 dark:bg-red-950/20' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100/60 dark:hover:bg-slate-800/60'
                           }`}
                           title={hasDayNote ? `Jour ${day} • Note : ${dailyNotes[dayNoteKey]} (Cliquer pour ouvrir)` : `Jour ${day} (Cliquer pour ouvrir la note journalière)`}
                         >
-                          {/* Plus button on Saturdays to add adjacent Sunday */}
-                          {isSaturday && !showSundays && (
-                            <button
-                              onClick={() => toggleSundayVisibility(day + 1)}
-                              className={`absolute top-0.5 left-1/2 -translate-x-1/2 p-0.5 rounded-full shadow-sm border transition-all z-20 ${
-                                isNextSundayVisible 
-                                  ? 'bg-red-500 border-red-600 text-white hover:scale-110' 
-                                  : 'bg-emerald-100 border-emerald-700 text-emerald-800 hover:scale-110'
-                              }`}
-                              title={isNextSundayVisible ? "Masquer le dimanche" : "Afficher le dimanche suivant"}
-                            >
-                              {isNextSundayVisible ? (
-                                <X className="w-2 h-2 stroke-[3]" />
-                              ) : (
-                                <Plus className="w-2 h-2 stroke-[3]" />
+                          <div className="flex flex-col items-center justify-center">
+                            {/* 1. Day number at top - Never covered */}
+                            {isDayToday ? (
+                              <span className="w-5 h-5 rounded-md bg-amber-500 text-white font-extrabold flex items-center justify-center text-3xs shadow-xs">
+                                {day}
+                              </span>
+                            ) : (
+                              <span className={`text-xs font-bold leading-tight ${isSunday ? 'text-red-500' : ''}`}>
+                                {day}
+                              </span>
+                            )}
+
+                            {/* 2. Weekday abbreviation */}
+                            <span className={`text-[9px] uppercase font-bold tracking-tight mt-0.5 ${
+                              isDayToday ? 'text-amber-700 dark:text-amber-300 font-extrabold' : isSunday ? 'text-red-400' : 'text-slate-400'
+                            }`}>
+                              {dateObj.toLocaleDateString('fr-FR', { weekday: 'short' }).slice(0, 2)}
+                            </span>
+
+                            {/* 3. Action / Note Row below Weekday */}
+                            <div className="min-h-[16px] flex items-center justify-center gap-1 mt-0.5">
+                              {/* Plus button on Saturdays to add adjacent Sunday */}
+                              {isSaturday && !showSundays && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSundayVisibility(day + 1);
+                                  }}
+                                  className={`w-3.5 h-3.5 rounded-full shadow-xs border transition-all flex items-center justify-center cursor-pointer ${
+                                    isNextSundayVisible 
+                                      ? 'bg-red-500 hover:bg-red-600 border-red-600 text-white hover:scale-110' 
+                                      : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-700 text-white hover:scale-110'
+                                  }`}
+                                  title={isNextSundayVisible ? "Masquer le dimanche" : "Afficher le dimanche suivant"}
+                                >
+                                  {isNextSundayVisible ? (
+                                    <X className="w-2 h-2 stroke-[3]" />
+                                  ) : (
+                                    <Plus className="w-2.5 h-2.5 stroke-[3]" />
+                                  )}
+                                </button>
                               )}
-                            </button>
-                          )}
 
-                          {/* Close button on visible Sundays header to hide it */}
-                          {isSunday && !showSundays && (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleSundayVisibility(day);
-                              }}
-                              className="absolute top-0.5 left-1/2 -translate-x-1/2 p-0.5 rounded-full bg-red-100 border border-red-600 text-red-600 shadow-sm hover:scale-110 transition-all opacity-0 group-hover:opacity-100 z-20"
-                              title="Masquer ce dimanche"
-                            >
-                              <X className="w-2 h-2 stroke-[3]" />
-                            </button>
-                          )}
+                              {/* Close button on visible Sundays header to hide it */}
+                              {isSunday && !showSundays && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleSundayVisibility(day);
+                                  }}
+                                  className="w-3.5 h-3.5 rounded-full bg-red-500 hover:bg-red-600 border border-red-600 text-white shadow-xs hover:scale-110 transition-all opacity-0 group-hover:opacity-100 flex items-center justify-center cursor-pointer"
+                                  title="Masquer ce dimanche"
+                                >
+                                  <X className="w-2 h-2 stroke-[3]" />
+                                </button>
+                              )}
 
-                          <div className="mt-1">{day}</div>
-                          <div className="text-4xs font-medium uppercase mt-0.5">
-                            {dateObj.toLocaleDateString('fr-FR', { weekday: 'short' }).slice(0, 2)}
+                              {/* Day Note indicator */}
+                              {hasDayNote && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 ring-1 ring-white dark:ring-slate-900 shadow-xs" title={`Note: ${dailyNotes[dayNoteKey]}`} />
+                              )}
+                            </div>
                           </div>
-                          {hasDayNote && (
-                            <div className="w-1.5 h-1.5 rounded-full bg-amber-500 mx-auto mt-0.5 shadow-sm ring-1 ring-white dark:ring-slate-900" title={`Note journalière : ${dailyNotes[dayNoteKey]}`} />
-                          )}
                         </th>
                       );
                     })}
+
+                    {/* Summary Columns in Header */}
+                    <th className="w-11 min-w-[44px] px-1 pt-4.5 pb-2 text-center text-3xs font-extrabold uppercase text-emerald-700 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-950/30 border-b border-r border-slate-200/80 dark:border-slate-800" title="Total Présences">
+                      Pres.
+                    </th>
+                    <th className="w-11 min-w-[44px] px-1 pt-4.5 pb-2 text-center text-3xs font-extrabold uppercase text-red-600 dark:text-red-400 bg-red-50/50 dark:bg-red-950/30 border-b border-r border-slate-200/80 dark:border-slate-800" title="Total Absences">
+                      Abs.
+                    </th>
+                    <th className="w-11 min-w-[44px] px-1 pt-4.5 pb-2 text-center text-3xs font-extrabold uppercase text-indigo-700 dark:text-indigo-400 bg-indigo-50/50 dark:bg-indigo-950/30 border-b border-r border-slate-200/80 dark:border-slate-800" title="Total Demi-journées">
+                      ½ J.
+                    </th>
+                    <th className="w-11 min-w-[44px] px-1 pt-4.5 pb-2 text-center text-3xs font-extrabold uppercase text-amber-700 dark:text-amber-400 bg-amber-50/50 dark:bg-amber-950/30 border-b border-r border-slate-200/80 dark:border-slate-800" title="Total Justifiés">
+                      Just.
+                    </th>
+                    <th className="w-14 min-w-[56px] px-1 pt-4.5 pb-2 text-center text-3xs font-extrabold uppercase text-slate-700 dark:text-slate-300 bg-slate-100/50 dark:bg-slate-800/40 border-b border-r border-slate-200/80 dark:border-slate-800" title="Taux de présence">
+                      Taux
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {displayedEmployees.length === 0 ? (
                     <tr>
-                      <td colSpan={daysInMonth + 1} className="py-8 text-center text-slate-400">
+                      <td colSpan={daysInMonth + 6} className="py-12 text-center text-slate-400">
                         <p className="text-sm font-semibold">Aucun employé trouvé pour « {searchTerm} »</p>
                         <button
                           type="button"
@@ -797,66 +946,139 @@ export const Attendance: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    displayedEmployees.map(emp => (
-                      <tr key={emp.id} className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/50 dark:hover:bg-slate-900/30">
-                        <td className="px-4 py-3 text-sm font-semibold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 z-10 border-r border-slate-100 dark:border-slate-800 w-44 truncate">
-                          {emp.nom} {emp.prenom}
-                          <div className="text-4xs font-normal text-slate-400 mt-0.5 capitalize">
-                            {emp.type === 'permanent' ? 'Permanent' : 'Temporaire'}
-                          </div>
-                        </td>
+                    displayedEmployees.map(emp => {
+                      const empStats = employeeStatsMap[emp.id] || { presences: 0, absences: 0, halfDays: 0, justifies: 0, rate: 0 };
+                      return (
+                        <tr key={emp.id} className="border-b border-slate-100 dark:border-slate-800/80 hover:bg-slate-50/60 dark:hover:bg-slate-850/40 transition-colors group">
+                          {/* Sticky Employee Column */}
+                          <td className="px-3 py-2 text-xs font-bold text-slate-800 dark:text-slate-100 sticky left-0 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-850 z-20 border-b border-r border-slate-200/80 dark:border-slate-800 w-48 sm:w-56 truncate shadow-[4px_0_10px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_10px_-2px_rgba(0,0,0,0.35)] transition-colors">
+                            <div className="flex items-center gap-2">
+                              <div className="w-6.5 h-6.5 rounded-lg bg-emerald-100/70 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 font-extrabold text-3xs flex items-center justify-center shrink-0 border border-emerald-300/40">
+                                {emp.prenom?.charAt(0)}{emp.nom?.charAt(0)}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <span className="truncate block font-bold text-slate-800 dark:text-slate-100 group-hover:text-brand transition-colors" title={`${emp.nom} ${emp.prenom}`}>
+                                  {emp.nom} {emp.prenom}
+                                </span>
+                                <span className={`text-[9px] font-semibold px-1 py-0.2 rounded uppercase tracking-tight inline-block ${
+                                  emp.type === 'permanent' 
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' 
+                                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                                }`}>
+                                  {emp.type === 'permanent' ? 'CDI' : 'Temp.'}
+                                </span>
+                              </div>
+                            </div>
+                          </td>
+
+                          {/* Day Cells */}
+                          {Array.from({ length: daysInMonth }, (_, i) => {
+                            const day = i + 1;
+                            const isSunday = new Date(selectedYear, selectedMonth, day).getDay() === 0;
+                            const isSundayVisible = showSundays || visibleSundays.includes(`${selectedYear}-${selectedMonth}-${day}`);
+                            if (isSunday && !isSundayVisible) return null;
+
+                            const isInactive = isBeforeStart(emp, day) || isDismissed(emp, day);
+                            const status = resolveStatus(emp, day);
+                            const isSelected = day === selectedDay;
+                            const cellDetail = attendanceDetails[`${emp.id}_${selectedYear}-${selectedMonth}-${day}`];
+                            const hasDetail = !!(cellDetail?.arrivalTime || cellDetail?.justification || cellDetail?.absenceReason);
+
+                            return (
+                              <td 
+                                key={day} 
+                                className={`p-0.5 text-center border-b border-r border-slate-100 dark:border-slate-800/80 ${
+                                  isSelected ? 'bg-amber-500/[0.05] dark:bg-amber-500/[0.08] border-x border-amber-300/60 dark:border-amber-700/50' : isSunday ? 'bg-red-500/[0.02] dark:bg-red-950/[0.04]' : ''
+                                }`}
+                              >
+                                <button
+                                  disabled={isInactive}
+                                  onMouseDown={(e) => { if (e.button === 0) handlePressStart(emp, day); }}
+                                  onMouseUp={(e) => { if (e.button === 0) handlePressEnd(emp, day); }}
+                                  onMouseLeave={() => handlePressCancel()}
+                                  onTouchStart={() => handlePressStart(emp, day)}
+                                  onTouchEnd={() => handlePressEnd(emp, day)}
+                                  onTouchCancel={() => handlePressCancel()}
+                                  onContextMenu={(e) => {
+                                    e.preventDefault();
+                                    if (!isInactive) openDetailModal(emp, day);
+                                  }}
+                                  className={`w-7 h-7 sm:w-8 sm:h-8 mx-auto rounded-xl flex items-center justify-center transition-all duration-150 relative select-none cursor-pointer ${
+                                    getCellBgColor(status, isInactive, isSunday)
+                                  }`}
+                                  title={getCellTooltip(emp, day, status, isInactive)}
+                                >
+                                  {!isInactive && getCellIcon(status)}
+                                  {isInactive && <span className="text-2xs text-slate-300 dark:text-slate-600 font-mono">—</span>}
+                                  {!isInactive && hasDetail && (
+                                    <span 
+                                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white dark:ring-slate-900 shadow-xs" 
+                                      title="Détails saisis (heure/motif)"
+                                    />
+                                  )}
+                                </button>
+                              </td>
+                            );
+                          })}
+
+                          {/* Summary Cells */}
+                          <td className="px-1 py-2 text-center font-mono font-bold text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50/20 dark:bg-emerald-950/10 border-b border-r border-slate-100 dark:border-slate-800/80">
+                            {empStats.presences}
+                          </td>
+                          <td className="px-1 py-2 text-center font-mono font-bold text-xs text-red-600 dark:text-red-400 bg-red-50/20 dark:bg-red-950/10 border-b border-r border-slate-100 dark:border-slate-800/80">
+                            {empStats.absences}
+                          </td>
+                          <td className="px-1 py-2 text-center font-mono font-bold text-xs text-indigo-700 dark:text-indigo-400 bg-indigo-50/20 dark:bg-indigo-950/10 border-b border-r border-slate-100 dark:border-slate-800/80">
+                            {empStats.halfDays > 0 ? empStats.halfDays : '-'}
+                          </td>
+                          <td className="px-1 py-2 text-center font-mono font-bold text-xs text-amber-700 dark:text-amber-400 bg-amber-50/20 dark:bg-amber-950/10 border-b border-r border-slate-100 dark:border-slate-800/80">
+                            {empStats.justifies > 0 ? empStats.justifies : '-'}
+                          </td>
+                          <td className="px-1 py-2 text-center border-b border-r border-slate-100 dark:border-slate-800/80 bg-slate-50/30 dark:bg-slate-900/30">
+                            <span className={`font-mono font-extrabold text-xs px-1.5 py-0.5 rounded ${
+                              empStats.rate >= 90 ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40' :
+                              empStats.rate >= 75 ? 'text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40' :
+                              'text-red-600 dark:text-red-300 bg-red-50 dark:bg-red-950/40'
+                            }`}>
+                              {empStats.rate}%
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+
+                {displayedEmployees.length > 0 && (
+                  <tfoot>
+                    <tr className="bg-slate-50/90 dark:bg-slate-950/80 font-bold border-t border-slate-200 dark:border-slate-800">
+                      <td className="px-3 py-2.5 text-left text-2xs uppercase tracking-wider text-slate-500 dark:text-slate-400 sticky left-0 bg-slate-50 dark:bg-slate-950 z-20 border-r border-slate-200/80 dark:border-slate-800 shadow-[4px_0_10px_-2px_rgba(0,0,0,0.06)] dark:shadow-[4px_0_10px_-2px_rgba(0,0,0,0.35)]">
+                        Total Présents
+                      </td>
                       {Array.from({ length: daysInMonth }, (_, i) => {
                         const day = i + 1;
                         const isSunday = new Date(selectedYear, selectedMonth, day).getDay() === 0;
                         const isSundayVisible = showSundays || visibleSundays.includes(`${selectedYear}-${selectedMonth}-${day}`);
                         if (isSunday && !isSundayVisible) return null;
-
-                        const isInactive = isBeforeStart(emp, day);
-                        const status = resolveStatus(emp, day);
-                        const isDayToday = isToday(day);
-                        const cellDetail = attendanceDetails[`${emp.id}_${selectedYear}-${selectedMonth}-${day}`];
-                        const hasDetail = !!(cellDetail?.arrivalTime || cellDetail?.justification || cellDetail?.absenceReason);
-
+                        const isSelected = day === selectedDay;
+                        const dayTot = dailyTotals[day] || { presents: 0, absents: 0, halfDays: 0, justifies: 0 };
                         return (
                           <td 
                             key={day} 
-                            className={`p-0.5 border-r border-slate-100 dark:border-slate-800/80 ${
-                              isDayToday ? 'ring-2 ring-amber-400 bg-amber-50/20 dark:bg-amber-950/10 z-10' : isSunday ? 'bg-red-50/10 dark:bg-red-950/5' : ''
+                            className={`px-0.5 py-2 text-center font-mono font-extrabold text-2xs border-r border-slate-100 dark:border-slate-800/80 ${
+                              isSelected ? 'bg-amber-500/10 text-amber-900 dark:text-amber-300' : isSunday ? 'text-slate-400' : 'text-emerald-700 dark:text-emerald-400'
                             }`}
                           >
-                            <button
-                              disabled={isInactive}
-                              onMouseDown={(e) => { if (e.button === 0) handlePressStart(emp, day); }}
-                              onMouseUp={(e) => { if (e.button === 0) handlePressEnd(emp, day); }}
-                              onMouseLeave={() => handlePressCancel()}
-                              onTouchStart={() => handlePressStart(emp, day)}
-                              onTouchEnd={() => handlePressEnd(emp, day)}
-                              onTouchCancel={() => handlePressCancel()}
-                              onContextMenu={(e) => {
-                                e.preventDefault();
-                                if (!isInactive) openDetailModal(emp, day);
-                              }}
-                              className={`w-full h-8 rounded-lg flex items-center justify-center transition-all relative select-none ${
-                                getCellBgColor(status, isInactive, isSunday)
-                              }`}
-                              title={getCellTooltip(emp, day, status, isInactive)}
-                            >
-                              {!isInactive && getCellIcon(status)}
-                              {isInactive && <span className="text-2xs text-slate-300">-</span>}
-                              {!isInactive && hasDetail && (
-                                <span 
-                                  className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-current opacity-75 ring-1 ring-white dark:ring-slate-900" 
-                                  title="Détails saisis (heure/motif)"
-                                />
-                              )}
-                            </button>
+                            {dayTot.presents + (dayTot.halfDays * 0.5) > 0 ? (dayTot.presents + (dayTot.halfDays * 0.5)) : '-'}
                           </td>
                         );
                       })}
+                      <td colSpan={5} className="px-2 py-2 text-center text-4xs font-mono font-semibold text-slate-400">
+                        Synthèse
+                      </td>
                     </tr>
-                  ))
+                  </tfoot>
                 )}
-              </tbody>
               </table>
             </div>
           </div>

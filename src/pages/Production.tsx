@@ -320,27 +320,27 @@ export const ProductionPage: React.FC = () => {
     <div className="flex flex-col gap-6 animate-fade-scale">
       
       {/* Filters Toolbar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-5 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-3">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800/80 p-3 sm:p-4 rounded-2xl shadow-sm flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-0">
           
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-brand" />
+          <div className="flex items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-xl border border-slate-200/80 dark:border-slate-800">
+            <Calendar className="w-3.5 h-3.5 text-brand ml-2 flex-shrink-0" />
             <select
               value={selectedMonth}
               onChange={e => setSelectedMonth(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value={-1}>Tous les mois</option>
-              {MONTHS.map((m: string, idx: number) => <option key={idx} value={idx}>{m}</option>)}
+              <option value={-1} className="dark:bg-slate-900">Tous les mois</option>
+              {MONTHS.map((m: string, idx: number) => <option key={idx} value={idx} className="dark:bg-slate-900">{m}</option>)}
             </select>
-
+            <div className="h-4 w-[1px] bg-slate-200 dark:bg-slate-800" />
             <select
               value={selectedYear}
               onChange={e => setSelectedYear(Number(e.target.value))}
-              className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl text-sm font-semibold text-slate-700 dark:text-slate-200 focus:outline-none"
+              className="bg-transparent border-0 py-1.5 px-2 text-xs font-bold text-slate-700 dark:text-slate-200 focus:outline-none cursor-pointer"
             >
-              <option value={-1}>Toutes les années</option>
-              {[2024, 2025, 2026, 2027].map((y: number) => <option key={y} value={y}>{y}</option>)}
+              <option value={-1} className="dark:bg-slate-900">Toutes les années</option>
+              {[2024, 2025, 2026, 2027].map((y: number) => <option key={y} value={y} className="dark:bg-slate-900">{y}</option>)}
             </select>
           </div>
 
@@ -348,12 +348,11 @@ export const ProductionPage: React.FC = () => {
             value={searchTerm}
             onChange={setSearchTerm}
             placeholder="Rechercher..."
-            size="sm"
-            className="w-48 sm:w-60"
+            className="w-44 sm:w-56"
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 flex-shrink-0">
           <ExportButton
             onPDF={() => {
               const timeFilter = selectedMonth === -1 ? 'all' : `month-${selectedMonth}`;
@@ -375,10 +374,10 @@ export const ProductionPage: React.FC = () => {
           
           <button
             onClick={activeTab === 'production' ? openAddProd : openAddRaw}
-            className="btn-primary py-2 text-sm"
+            className="btn-primary py-2 px-3.5 text-xs sm:text-sm font-semibold flex items-center gap-1.5 rounded-xl shadow-sm"
           >
-            <Plus className="w-4.5 h-4.5" />
-            Ajouter log
+            <Plus className="w-4 h-4" />
+            <span>Ajouter log</span>
           </button>
         </div>
       </div>

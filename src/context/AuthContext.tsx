@@ -14,6 +14,7 @@ import { UserAccount } from '../types/database';
 import { getDocument, setDocument, getCollectionDocs } from '../services/firestoreService';
 import { logAction } from '../services/logService';
 import { triggerActivity } from '../services/activityIndicatorService';
+import { unifyAccountsForEmail } from '../services/userManagementService';
 import { 
   getRateLimitStatus, 
   recordFailedAttempt, 
@@ -231,7 +232,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const updateSavedProfiles = (user: UserAccount) => {
     if (!user || !user.uid) return;
     setSavedProfiles(prev => {
-      const filtered = prev.filter(p => p.uid !== user.uid);
+      const userEmail = (user.email || '').toLowerCase().trim();
+      const filtered = prev.filter(p => p.uid !== user.uid && (p.email || '').toLowerCase().trim() !== userEmail);
       const activePinHash = user.pinHash || (user.uid === currentUser?.uid ? securitySettings.pinHash : undefined);
       const isPinEnabled = user.pinEnabled !== undefined ? user.pinEnabled : (user.uid === currentUser?.uid ? securitySettings.pinEnabled : false);
       const updatedItem: SavedUserProfile = {
@@ -469,26 +471,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         if (firebaseUser) {
-          const docRef = doc(firestore, 'userAccounts', firebaseUser.uid);
-          let docSnap = await getDoc(docRef);
-          
-          // Auto-provision user account profile in Firestore if doc doesn't exist yet for new colleague
-          if (!docSnap.exists()) {
-            const defaultUser: UserAccount = {
-              uid: firebaseUser.uid,
-              email: firebaseUser.email || '',
-              displayName: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Collègue',
-              role: 'user',
-              status: 'active',
-              createdAt: Date.now()
-            };
-            await setDoc(docRef, defaultUser);
-            await setDocument('userAccounts', defaultUser.uid, defaultUser);
-            docSnap = await getDoc(docRef);
+          const userEmail = (firebaseUser.email || '').toLowerCase().trim();
+          let userProfile: UserAccount | null = null;
+
+          if (userEmail) {
+            try {
+              userProfile = await unifyAccountsForEmail(userEmail, firebaseUser.uid);
+            } catch (unifyErr) {
+              console.warn('[onAuthStateChanged] Erreur unification profil:', unifyErr);
+            }
           }
 
-          if (docSnap.exists()) {
-            const userProfile = docSnap.data() as UserAccount;
+          if (!userProfile) {
+            const docRef = doc(firestore, 'userAccounts', firebaseUser.uid);
+            let docSnap = await getDoc(docRef);
+            if (docSnap.exists()) {
+              userProfile = docSnap.data() as UserAccount;
+            } else {
+              userProfile = {
+                uid: firebaseUser.uid,
+                email: userEmail,
+                displayName: firebaseUser.displayName || userEmail.split('@')[0] || 'Utilisateur',
+                role: 'user',
+                status: 'active',
+                createdAt: Date.now()
+              };
+              await setDocument('userAccounts', userProfile.uid, userProfile);
+            }
+          }
+
+          if (userProfile) {
             // check active
             if (userProfile.status === 'active') {
               const cached = await getDocument<UserAccount>('userAccounts', firebaseUser.uid);
@@ -623,13 +635,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const userCred = await signInWithEmailAndPassword(auth, email, password);
           const user = userCred.user;
 
-          // Fetch profile
-          const docSnap = await getDoc(doc(firestore, 'userAccounts', user.uid));
-          let userProfile: UserAccount;
+          // Fetch or unify profile
+          let userProfile = await unifyAccountsForEmail(email, user.uid);
 
-          if (docSnap.exists()) {
-            userProfile = docSnap.data() as UserAccount;
-          } else {
+          if (!userProfile) {
             // Auto-create initial profile if not found
             const usersSnap = await getDocs(collection(firestore, 'userAccounts'));
             const isFirstUser = usersSnap.empty;
@@ -649,7 +658,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: Date.now(),
               updatedAt: Date.now()
             };
-            await setDoc(doc(firestore, 'userAccounts', user.uid), userProfile);
+            await setDocument('userAccounts', user.uid, userProfile);
           }
 
           if (userProfile.status !== 'active') {
@@ -797,7 +806,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const response = await (window as any).electronAPI.loginWithMicrosoft();
           
           if (!response || response.error || !response.idToken) {
-            // Fallback to Popup in case IPC auth window was closed or skipped
+            if (response?.error) {
+              throw new Error(response.error);
+            }
+            // Fallback to Popup in case IPC auth window was skipped
             userCred = await signInWithPopup(auth, provider);
           } else {
             const credential = OAuthProvider.credential({
@@ -806,8 +818,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
             userCred = await signInWithCredential(auth, credential);
           }
-        } catch (ipcErr) {
-          console.warn('[Electron MSAL fallback to popup]', ipcErr);
+        } catch (ipcErr: any) {
+          console.warn('[Electron MSAL error]', ipcErr);
+          if (ipcErr?.message?.includes('fermée') || ipcErr?.message?.includes('Erreur lors de la connexion')) {
+            throw ipcErr;
+          }
           userCred = await signInWithPopup(auth, provider);
         }
       } else {
@@ -835,40 +850,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(`Accès refusé : Seuls les comptes Microsoft d'entreprise (@${ALLOWED_EMAIL_DOMAINS.join(', ')}) sont autorisés.`);
       }
 
-      // Fetch or create user profile in Firestore
-      const docRef = doc(firestore, 'userAccounts', user.uid);
-      const docSnap = await getDoc(docRef);
-      let userProfile: UserAccount;
+      // Fetch or unify user profile in Firestore
+      let userProfile = await unifyAccountsForEmail(email, user.uid);
 
-      if (docSnap.exists()) {
-        userProfile = docSnap.data() as UserAccount;
-      } else {
+      if (!userProfile) {
         // Auto-create profile with 'lecteur' default for echosdechezmoi accounts
         // (unless the system has no admin yet → first user becomes admin)
         const usersSnap = await getDocs(collection(firestore, 'userAccounts'));
         const isFirstUser = usersSnap.empty;
 
-        // Check if the email is already stored locally with a specific role
-        const allAccounts = await getCollectionDocs<UserAccount>('userAccounts');
-        const localUser = allAccounts.find(u => (u.email || '').toLowerCase() === email);
-
-        let assignedRole: UserAccount['role'] = 'lecteur'; // default for echosdechezmoi
-        if (isFirstUser) {
-          assignedRole = 'admin';
-        } else if (localUser && localUser.role === 'admin') {
-          assignedRole = 'admin';
-        }
-
         userProfile = {
           uid: user.uid,
           email,
           displayName: user.displayName || email.split('@')[0],
-          role: assignedRole,
+          role: isFirstUser ? 'admin' : 'lecteur',
           status: 'active',
           createdAt: Date.now(),
           updatedAt: Date.now()
         };
-        await setDoc(docRef, userProfile);
+        await setDocument('userAccounts', user.uid, userProfile);
       }
 
       // Check if account is active
