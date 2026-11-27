@@ -17,8 +17,12 @@ export default function PWAInstallPrompt() {
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
-    // Vérifier si déjà installée (mode standalone)
-    if (window.matchMedia('(display-mode: standalone)').matches) {
+    // Masquer dans le shell Desktop natif (C++ WebView2 ou Electron) ou mode PWA standalone
+    if (
+      (window as any).ECHO_NATIVE_CPP?.isNativeCpp ||
+      (window as any).electronAPI?.isElectron ||
+      window.matchMedia('(display-mode: standalone)').matches
+    ) {
       setIsInstalled(true);
       return;
     }

@@ -10,7 +10,8 @@ import { useAppSetting } from './hooks/useFirestore';
 import { THEME_COLOR_KEY, DEFAULT_THEME_COLOR } from './config/constants';
 import { Product } from './types/database';
 import { getCollectionDocs, setDocument, deleteDocument, getRhAppData, saveRhAppData } from './services/firestoreService';
-import { initializeMistral } from './services/mistralService';
+import { initializeGemini } from './services/geminiService';
+import { useRealtimePushNotifications } from './services/notificationService';
 import { useExports } from './hooks/useExports';
 import jsPDF from 'jspdf';
 import 'jspdf-autotable';
@@ -38,9 +39,16 @@ import { App as CapApp } from '@capacitor/app';
 const AppContent: React.FC = () => {
   const { 
     isLoggedIn, emailVerificationRequired, hasAccess, authLoading,
-    savedProfiles, showAccountSelector, setShowAccountSelector, logout
+    savedProfiles, showAccountSelector, setShowAccountSelector, logout, currentUser
   } = useAuth();
   const [forceLoginView, setForceLoginView] = useState(false);
+
+  // Notifications push temps réel (Desktop Windows / Web)
+  useRealtimePushNotifications({
+    isLoggedIn,
+    userEmail: currentUser?.email,
+    hasAccess
+  });
   const [activeTab, setActiveTab] = useState<TabId>('dashboard');
   const [cart, setCart] = useState<(Product & { qty: number })[]>([]);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
@@ -70,10 +78,10 @@ const AppContent: React.FC = () => {
     exportRawMaterialPDF, exportRawMaterialXLSX
   } = useExports();
 
-  // Initialisation silencieuse de Mistral AI après connexion
+  // Initialisation silencieuse de Google AI Studio (Gemini) après connexion
   useEffect(() => {
     if (isLoggedIn) {
-      initializeMistral();
+      initializeGemini();
     }
   }, [isLoggedIn]);
 

@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Bot, X, Send, Sparkles, Mic, MicOff, Volume2, VolumeX, Paperclip, FileText, FileSpreadsheet, AlertCircle } from 'lucide-react';
-import { askMistral, getMistralTTSAudio } from '../services/mistralService';
+import { Bot, X, Send, Sparkles, Mic, MicOff, Volume2, VolumeX, Paperclip, FileText, FileSpreadsheet, AlertCircle, Navigation, CheckCircle2, Loader2 } from 'lucide-react';
+import { askGemini, getGeminiTTSAudio, transcribeAudioWithGemini, CopilotProgressStep } from '../services/geminiService';
+import { sendNativePush } from '../services/notificationService';
 import { useAuth } from '../context/AuthContext';
 import { AppLogo } from './AppLogo';
 import { isNativeApp, speakNative, stopSpeechNative } from '../utils/capacitorUtils';
@@ -33,6 +34,15 @@ export const AICopilotChat: React.FC = () => {
   ]);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [liveNavMode, setLiveNavMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('echo_ai_live_nav');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [liveSteps, setLiveSteps] = useState<CopilotProgressStep[]>([]);
   
   // Voice states
   const [isListening, setIsListening] = useState(false);
@@ -48,6 +58,9 @@ export const AICopilotChat: React.FC = () => {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const speechFailedFallbackRef = useRef<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const currentAudioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -104,6 +117,10 @@ export const AICopilotChat: React.FC = () => {
       recognition.onerror = (event: any) => {
         console.error('[IA Copilot] Erreur de reconnaissance vocale :', event.error);
         setIsListening(false);
+        if (event?.error === 'network' || event?.error === 'service-not-allowed' || event?.error === 'language-not-supported') {
+          speechFailedFallbackRef.current = true;
+          startMediaRecorderFallback();
+        }
       };
 
       recognition.onend = () => {
@@ -169,14 +186,13 @@ export const AICopilotChat: React.FC = () => {
     }
 
     try {
-      // 1. Try Mistral Voxtral TTS
-      const audioUrl = await getMistralTTSAudio(cleanText);
+      // 1. Try Google AI Studio (Gemini) TTS
+      const audioUrl = await getGeminiTTSAudio(cleanText);
       const audio = new Audio(audioUrl);
       currentAudioRef.current = audio;
       await audio.play();
     } catch (error: any) {
-      console.warn("[IA Copilot] Mistral TTS Marie Voice failed. Falling back to local synthesizer.", error);
-      showToast(`Erreur TTS : ${error.message || error}`, 'error');
+      console.warn("[IA Copilot] AI Studio TTS failed. Falling back to local synthesizer.", error);
       
       // 2. Local Fallback (Capacitor / native or Web Speech API)
       if (isNativeApp()) {
@@ -203,29 +219,85 @@ export const AICopilotChat: React.FC = () => {
     }
   };
 
+  const startMediaRecorderFallback = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast("Microphone non supporté sur cet appareil.", 'error');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+      const recorder = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+      audioChunksRef.current = [];
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        setIsListening(false);
+        const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 100) return;
+        try {
+          const base64 = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              const res = String(reader.result || '');
+              resolve(res.includes(',') ? res.split(',')[1] : res);
+            };
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          const transcript = await transcribeAudioWithGemini(base64, blob.type || 'audio/webm');
+          if (transcript) {
+            setInput(prev => (prev ? `${prev} ${transcript}` : transcript));
+          }
+        } catch (err: any) {
+          console.error('[IA Copilot] Erreur transcription audio Gemini :', err);
+          showToast('Impossible de transcrire l\'audio.', 'error');
+        }
+      };
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsListening(true);
+    } catch (err) {
+      console.error('[IA Copilot] Accès micro refusé :', err);
+      setIsListening(false);
+      showToast("Accès au microphone refusé.", 'error');
+    }
+  };
+
   const handleVoiceToggle = () => {
-    if (!recognitionRef.current) {
-      alert("La reconnaissance vocale n'est pas supportée ou initialisée sur cet appareil.");
+    if (isListening) {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+        mediaRecorderRef.current.stop();
+        return;
+      }
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+      }
       return;
     }
 
-    if (isListening) {
-      recognitionRef.current.stop();
-    } else {
-      if (currentAudioRef.current) {
-        currentAudioRef.current.pause();
-        currentAudioRef.current = null;
-      }
-      if (isNativeApp()) {
-        stopSpeechNative();
-      } else if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-      try {
-        recognitionRef.current.start();
-      } catch (err) {
-        console.error(err);
-      }
+    if (currentAudioRef.current) {
+      currentAudioRef.current.pause();
+      currentAudioRef.current = null;
+    }
+    if (isNativeApp()) {
+      stopSpeechNative();
+    } else if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    if (!recognitionRef.current || speechFailedFallbackRef.current) {
+      startMediaRecorderFallback();
+      return;
+    }
+
+    try {
+      recognitionRef.current.start();
+    } catch (err) {
+      console.error(err);
+      startMediaRecorderFallback();
     }
   };
 
@@ -316,8 +388,22 @@ export const AICopilotChat: React.FC = () => {
         content: msg.content
       }));
 
-      // Send Base64 image payload as 3rd parameter
-      const reply = await askMistral(userText, history, currentImg);
+      setLiveSteps([]);
+      // Send Base64 image payload as 3rd parameter + live screen navigation options
+      const reply = await askGemini(userText, history, currentImg, {
+        liveNavigation: liveNavMode,
+        onProgress: (step) => {
+          setLiveSteps(prev => {
+            const idx = prev.findIndex(s => s.id === step.id);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = step;
+              return next;
+            }
+            return [...prev, step];
+          });
+        }
+      });
       
       let downloadInfo = undefined;
       if (reply.actionTriggered && reply.actionTriggered.name === 'triggerExport') {
@@ -359,6 +445,12 @@ export const AICopilotChat: React.FC = () => {
           downloadInfo: downloadInfo
         }
       ]);
+
+      sendNativePush(
+        'Copilote IA Echo',
+        cleanMarkdown(reply.content).slice(0, 140),
+        { onlyWhenBackground: true }
+      );
       
       speak(reply.content);
     } catch (err: any) {
@@ -370,7 +462,26 @@ export const AICopilotChat: React.FC = () => {
       speak(errorMsg);
     } finally {
       setLoading(false);
+      setLiveSteps([]);
     }
+  };
+
+  const toggleLiveNav = () => {
+    setLiveNavMode(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem('echo_ai_live_nav', String(next));
+      } catch {
+        // ignore storage errors
+      }
+      showToast(
+        next
+          ? 'Mode Action en direct activé : vous voyez les pages et actions exécutées à l\'écran.'
+          : 'Mode Action en direct désactivé : exécution silencieuse.',
+        'info'
+      );
+      return next;
+    });
   };
 
   const toggleMute = () => {
@@ -421,7 +532,22 @@ export const AICopilotChat: React.FC = () => {
     return () => window.removeEventListener('android-back-button', handleAndroidBack);
   }, [isOpen]);
 
+  const activeLiveStep = [...liveSteps].reverse().find(s => s.status === 'running') || liveSteps[liveSteps.length - 1];
+
   return (
+    <>
+      {loading && liveNavMode && activeLiveStep && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2 rounded-full bg-slate-900/95 dark:bg-slate-800/95 text-white shadow-xl border border-white/10 backdrop-blur-md animate-fade-scale max-w-[90vw]">
+          {activeLiveStep.status === 'running' ? (
+            <Loader2 className="w-4 h-4 text-emerald-400 animate-spin flex-shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+          )}
+          <span className="text-xs font-semibold truncate">
+            Copilote en direct : {activeLiveStep.label}
+          </span>
+        </div>
+      )}
     <div className="fixed bottom-20 right-4 sm:bottom-24 sm:right-6 lg:bottom-6 lg:right-6 z-40 font-sans">
       {/* Floating Action Button */}
       {!isOpen && (
@@ -460,6 +586,20 @@ export const AICopilotChat: React.FC = () => {
             </div>
             
             <div className="flex items-center gap-1 flex-shrink-0">
+              <button
+                type="button"
+                onClick={toggleLiveNav}
+                className={`px-2 py-1 rounded-xl text-[10px] sm:text-xs font-semibold flex items-center gap-1 transition-colors cursor-pointer ${
+                  liveNavMode
+                    ? 'bg-brand/10 text-brand border border-brand/25'
+                    : 'text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+                title={liveNavMode ? "Mode Action en direct activé (cliquez pour exécuter en arrière-plan)" : "Activer le mode Action en direct sur l'écran"}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">En direct</span>
+              </button>
+
               <button
                 onClick={toggleMute}
                 className="p-1.5 sm:p-2 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
@@ -588,18 +728,37 @@ export const AICopilotChat: React.FC = () => {
               );
             })}
 
-            {/* Thinking Indicator */}
+            {/* Thinking Indicator & Live Execution Steps */}
             {loading && (
-              <div className="flex gap-2 sm:gap-3 max-w-[85%] mr-auto items-center">
+              <div className="flex gap-2 sm:gap-3 max-w-[90%] mr-auto items-start">
                 <AppLogo size={28} fallback={
                   <div className="w-7 h-7 rounded-full bg-slate-100 dark:bg-slate-850 flex items-center justify-center border border-slate-200 dark:border-slate-700 flex-shrink-0">
                     <Bot className="w-3.5 h-3.5 text-slate-500" />
                   </div>
                 } />
-                <div className="bg-white dark:bg-slate-950 p-2.5 sm:p-3 rounded-2xl text-xs sm:text-sm text-slate-400 border border-slate-200 dark:border-slate-800/80 shadow-sm flex items-center gap-1.5">
-                  <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
-                  <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
-                  <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                <div className="bg-white dark:bg-slate-950 p-2.5 sm:p-3 rounded-2xl text-xs sm:text-sm text-slate-500 dark:text-slate-300 border border-slate-200 dark:border-slate-800/80 shadow-sm flex flex-col gap-1.5">
+                  {liveSteps.length > 0 ? (
+                    liveSteps.map(step => (
+                      <div key={step.id} className="flex items-center gap-2 text-xs">
+                        {step.status === 'running' ? (
+                          <Loader2 className="w-3.5 h-3.5 text-brand animate-spin flex-shrink-0" />
+                        ) : step.status === 'error' ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-500 flex-shrink-0" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 flex-shrink-0" />
+                        )}
+                        <span className={step.status === 'running' ? 'font-semibold text-slate-700 dark:text-slate-100' : 'text-slate-500 dark:text-slate-400'}>
+                          {step.label}
+                        </span>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
+                      <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
+                      <span className="w-2 h-2 bg-slate-400 dark:bg-slate-600 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -709,5 +868,6 @@ export const AICopilotChat: React.FC = () => {
         </div>
       )}
     </div>
+    </>
   );
 };

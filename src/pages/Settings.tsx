@@ -5,7 +5,7 @@ import { useAuth } from '../context/AuthContext';
 import { 
   Settings, Palette, Shield, Building2, Upload, 
   Trash2, Save, Key, Lock, Eye, EyeOff, RefreshCw,
-  Database, Download
+  Database, Download, Sparkles, Bell
 } from 'lucide-react';
 import { 
   LOGO_KEY, THEME_COLOR_KEY, COMPANY_KEY, DEFAULT_THEME_COLOR, 
@@ -13,6 +13,14 @@ import {
 } from '../config/constants';
 import { showToast } from '../components/ui/Toast';
 import { backupToJSON, restoreFromJSON, importEmployeesFromCSV } from '../services/backupService';
+import { getGeminiApiKey, initializeGemini, setGeminiApiKey } from '../services/geminiService';
+import {
+  isPushNotificationsEnabled,
+  setPushNotificationsEnabled,
+  isTrayOnCloseEnabled,
+  setTrayOnCloseEnabled,
+  sendNativePush
+} from '../services/notificationService';
 
 export const SettingsPage: React.FC = () => {
   const { currentUser, securitySettings, saveSecuritySettings, saveSecurityPin } = useAuth();
@@ -23,8 +31,18 @@ export const SettingsPage: React.FC = () => {
   const companyRecord = useAppSetting(COMPANY_KEY);
   const glassEnabledRecord = useAppSetting('theme_glass_enabled');
   const glassOpacityRecord = useAppSetting('theme_glass_opacity');
+  const geminiKeyRecord = useAppSetting('gemini_api_key');
 
   const [syncingManual, setSyncingManual] = useState(false);
+
+  // Form states - AI Studio (Gemini)
+  const [geminiKey, setGeminiKey] = useState('');
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [savingGeminiKey, setSavingGeminiKey] = useState(false);
+
+  // Desktop Push Notifications
+  const [pushEnabled, setPushEnabled] = useState<boolean>(() => isPushNotificationsEnabled());
+  const [trayOnClose, setTrayOnClose] = useState<boolean>(() => isTrayOnCloseEnabled());
 
   // Form states - Branding
   const [brandColor, setBrandColor] = useState(DEFAULT_THEME_COLOR);
@@ -65,6 +83,17 @@ export const SettingsPage: React.FC = () => {
       setGlassOpacity(glassOpacityRecord ?? 0.15);
     }
   }, [colorRecord, logoRecord, companyRecord, glassEnabledRecord, glassOpacityRecord]);
+
+  useEffect(() => {
+    if (typeof geminiKeyRecord === 'string' && geminiKeyRecord.trim()) {
+      setGeminiKey(geminiKeyRecord.trim());
+    } else {
+      initializeGemini().then(() => {
+        const existing = getGeminiApiKey();
+        if (existing) setGeminiKey(existing);
+      });
+    }
+  }, [geminiKeyRecord]);
 
   // Load Security Settings
   useEffect(() => {
@@ -240,6 +269,24 @@ export const SettingsPage: React.FC = () => {
     showToast('Paramètres de sécurité mis à jour.', 'success');
   };
 
+  const handleSaveGeminiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingGeminiKey(true);
+    try {
+      await setGeminiApiKey(geminiKey);
+      showToast(
+        geminiKey.trim()
+          ? 'Clé API Google AI Studio enregistrée et synchronisée.'
+          : 'Clé API Google AI Studio effacée.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(err?.message || "Impossible d'enregistrer la clé API.", 'error');
+    } finally {
+      setSavingGeminiKey(false);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 animate-fade-scale">
       
@@ -293,6 +340,58 @@ export const SettingsPage: React.FC = () => {
             <button type="submit" className="btn-primary self-end">
               <Save className="w-4 h-4" />
               Sauvegarder Details
+            </button>
+          </form>
+        </div>
+
+        {/* Google AI Studio (Gemini) API Box */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl shadow-sm flex flex-col gap-5">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="w-5.5 h-5.5 text-brand" />
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white">Assistant IA (Google AI Studio)</h3>
+                <p className="text-xs text-slate-400">Clé API Gemini synchronisée sur Firestore pour le Copilote IA</p>
+              </div>
+            </div>
+            <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+              geminiKey.trim()
+                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                : 'bg-amber-100 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300'
+            }`}>
+              {geminiKey.trim() ? 'Configurée' : 'Manquante'}
+            </span>
+          </div>
+
+          <form onSubmit={handleSaveGeminiKey} className="flex flex-col gap-4">
+            <div>
+              <label className="form-label">Clé API Google AI Studio (Gemini)</label>
+              <div className="relative flex items-center">
+                <input
+                  type={showGeminiKey ? 'text' : 'password'}
+                  value={geminiKey}
+                  onChange={e => setGeminiKey(e.target.value)}
+                  placeholder="AQ.... ou AIzaSy..."
+                  className="form-input pr-10 font-mono text-xs"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowGeminiKey(prev => !prev)}
+                  className="absolute right-2.5 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors cursor-pointer"
+                  title={showGeminiKey ? 'Masquer la clé' : 'Afficher la clé'}
+                >
+                  {showGeminiKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="text-4xs text-slate-400 mt-1.5">
+                Créez ou récupérez votre clé depuis Google AI Studio (<span className="font-mono">aistudio.google.com/apikey</span>). Elle est partagée de manière sécurisée via Firestore.
+              </p>
+            </div>
+
+            <button type="submit" disabled={savingGeminiKey} className="btn-primary self-end">
+              <Save className="w-4 h-4" />
+              {savingGeminiKey ? 'Enregistrement...' : 'Enregistrer la clé AI Studio'}
             </button>
           </form>
         </div>
@@ -417,6 +516,83 @@ export const SettingsPage: React.FC = () => {
             </button>
 
           </form>
+        </div>
+
+        {/* Desktop Push Notifications & Tray */}
+        <div className="bg-white dark:bg-slate-900 border border-slate-200/50 dark:border-slate-800/80 p-6 rounded-2xl shadow-sm flex flex-col gap-4">
+          <div className="flex items-center justify-between pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex items-center gap-2.5">
+              <Bell className="w-5.5 h-5.5 text-brand" />
+              <div>
+                <h3 className="font-bold text-slate-800 dark:text-white">Notifications Push Windows</h3>
+                <p className="text-xs text-slate-400">Alertes temps réel (stock bas, équipe, sauvegardes, IA)</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 block">Activer les notifications push</span>
+              <span className="text-4xs text-slate-400">Affiche les alertes même en arrière-plan</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !pushEnabled;
+                setPushEnabled(next);
+                setPushNotificationsEnabled(next);
+                showToast(next ? 'Notifications push activées.' : 'Notifications push désactivées.', 'info');
+              }}
+              className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer ${
+                pushEnabled ? 'bg-brand' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <div className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                pushEnabled ? 'translate-x-6' : 'translate-x-0'
+              }`} />
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <span className="text-sm font-semibold text-slate-700 dark:text-slate-300 block">Rester actif à la fermeture (Tray)</span>
+              <span className="text-4xs text-slate-400">Réduit dans la barre des tâches pour recevoir les push</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !trayOnClose;
+                setTrayOnClose(next);
+                setTrayOnCloseEnabled(next);
+                showToast(
+                  next ? 'L\'application restera active dans la zone de notification.' : 'Fermeture complète rétablie.',
+                  'info'
+                );
+              }}
+              className={`w-12 h-6 rounded-full p-1 transition-all cursor-pointer ${
+                trayOnClose ? 'bg-brand' : 'bg-slate-300 dark:bg-slate-700'
+              }`}
+            >
+              <div className={`w-4 h-4 rounded-full bg-white transition-transform ${
+                trayOnClose ? 'translate-x-6' : 'translate-x-0'
+              }`} />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              sendNativePush(
+                'Echo Gestion',
+                'Les notifications push Windows fonctionnent parfaitement !',
+                { force: true }
+              );
+            }}
+            className="btn-secondary self-stretch text-xs"
+          >
+            <Bell className="w-4 h-4" />
+            Tester une notification push
+          </button>
         </div>
 
         {/* Odoo Sync Log activity */}

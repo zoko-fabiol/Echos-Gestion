@@ -1,0 +1,64 @@
+name: Build macOS DMG (Native WKWebView)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'assets/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'native-mac/**'
+      - '.github/workflows/build-macos.yml'
+
+jobs:
+  build-macos:
+    name: Build macOS Universal DMG
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout Source Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Verify Xcode & Command Line Tools
+        run: |
+          clang++ --version
+          hdiutil help >/dev/null
+          iconutil --help >/dev/null
+
+      - name: Build Web App & macOS Universal DMG
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_GEMINI_API_KEY: ${{ secrets.VITE_GEMINI_API_KEY }}
+        run: |
+          chmod +x native-mac/build-dmg.sh
+          bash native-mac/build-dmg.sh
+
+      - name: Archive App Bundle (.zip)
+        run: |
+          cd "native-mac/bin"
+          ditto -c -k --sequesterRsrc --keepParent "Echo Gestion.app" "../../release/Echo Gestion macOS App.zip"
+
+      - name: Upload macOS DMG & App Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Echo-Gestion-macOS-Setup
+          path: |
+            release/*.dmg
+            release/*.zip
+          retention-days: 30

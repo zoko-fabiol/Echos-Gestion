@@ -17,7 +17,7 @@
 | Base de données | Firebase Firestore (avec Cache Hors-Ligne Native Persistent) |
 | Authentification | Firebase Auth (Email/Password + Microsoft SSO) |
 | Stockage fichiers | Firebase Storage |
-| IA Copilote | Mistral AI (mistral-large-latest + pixtral-12b-2409) |
+| IA Copilote | Google AI Studio / `@google/genai` Interactions API (`gemini-4-hydrogen`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash`) |
 | Export PDF | jsPDF + jspdf-autotable |
 | Export Excel | xlsx + xlsx-js-style |
 
@@ -40,7 +40,7 @@ src/
 ├── services/
 │   ├── firestoreService.ts    # Service d'accès CRUD direct Firestore & helpers
 │   ├── backupService.ts       # Export/Import JSON + Import CSV employés
-│   ├── mistralService.ts      # Client Mistral AI (tools, function calling, vision)
+│   ├── geminiService.ts       # Client Google AI Studio / Gemini (tools, function calling, vision, TTS)
 │   └── pdfGenerator.ts        # Utilitaires de génération PDF (en-tête marque, pied de page)
 ├── hooks/
 │   ├── useFirestore.ts        # Hooks réactifs Firestore (useCollection, useDocument, useRhAppData)
@@ -80,12 +80,12 @@ src/
 Le projet est configuré sur le projet Firebase `echo-gestion-d2fd2`. Les clés sont déjà hardcodées dans le fichier.  
 **Ne pas changer** la configuration Firebase sans reconfigurer les règles Firestore.
 
-### 2. Clé API Mistral (`src/services/mistralService.ts`)
-La clé API Mistral est stockée dans Firestore sous le document :
+### 2. Clé API Google AI Studio (`src/services/geminiService.ts`)
+La clé API Google AI Studio (Gemini) est stockée dans Firestore sous le document :
 ```
-appSettings / mistral_api_key  →  { value: "votre_clé_mistral" }
+appSettings / gemini_api_key  →  { value: "votre_clé_ai_studio" }
 ```
-Elle est chargée dynamiquement au démarrage via `initializeMistral()`. **Ne pas la coder en dur dans le source.**
+Elle est chargée dynamiquement au démarrage via `initializeGemini()` et peut être configurée depuis **Paramètres → Assistant IA (Google AI Studio)**. **Ne pas la coder en dur dans le source.**
 
 ### 3. Microsoft SSO (`src/config/firebase.ts`)
 ```ts
@@ -182,11 +182,12 @@ Le moteur `syncEngine.ts` synchronise automatiquement en arrière-plan toutes le
 
 ---
 
-## 🤖 IA Copilote (Mistral AI)
+## 🤖 IA Copilote (Google AI Studio / Interactions API)
 
-### Modèles utilisés
-- **Texte** : `mistral-large-latest` (conversation, analyse, génération de rapports)
-- **Vision** : `pixtral-12b-2409` (analyse d'images : reçus, factures, photos)
+### Modèles & SDK utilisés
+- **SDK** : `@google/genai` via l'**Interactions API** (`client.interactions.create`)
+- **Texte & Vision (multimodal)** : `gemini-3.6-flash` (`thinking_level: 'minimal'` pour des réponses rapides, avec repli immédiat vers `gemini-3.5-flash`, `gemini-3.5-flash-lite`, `gemini-3.8-flash`, `gemini-4-hydrogen`, `gemini-3-flash-preview`)
+- **Synthèse vocale (TTS)** : `gemini-3.8-flash-tts`, `gemini-2.5-flash-preview-tts` (avec repli automatique vers la synthèse vocale locale)
 
 ### Outils (Function Calling)
 | Outil | Description |
@@ -237,7 +238,7 @@ Tous les exports passent par le hook `useExports.ts`. Les rapports disponibles s
 1. **Ne jamais casser la compilation TypeScript** — toujours vérifier avec `npm run build` avant de terminer.
 2. **Base de données 100% Firebase Firestore** — Toutes les opérations CRUD passent par `src/services/firestoreService.ts` et les hooks `useFirestore.ts` avec cache hors-ligne natif persistent (`persistentLocalCache`).
 3. **Ajouter un nouvel onglet** → déclarer dans `TabId` (AuthContext), `Layout.tsx` (navigation) et le `switch` de `renderActivePage()` dans `App.tsx`.
-4. **Clé API Mistral** → toujours chargée depuis Firestore, jamais en dur dans le code.
+4. **Clé API Google AI Studio** → toujours chargée depuis Firestore, jamais en dur dans le code.
 5. **Exports PDF/Excel** → toujours passer par `useExports.ts` et `exportHelpers.ts` pour respecter la charte graphique.
 6. **Synchronisation** → toujours appeler `getObjectHash()` et stocker le hash dans `localStorage` après une insertion manuelle en masse pour éviter des ré-écritures Firestore inutiles.
 7. **Affichage du Logo** → Utiliser systématiquement le composant `<AppLogo />` au lieu d'intégrer une balise `<img />` ou des icônes de substitution manuellement afin de garantir le rendu circulaire sur tous les supports.

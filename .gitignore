@@ -39,10 +39,14 @@ yarn-error.*
 /ios
 /android
 
-# Electron build outputs
+# Electron & C++ native build outputs
 release/
 release-dist/
 dist/
+native-cpp/build/
+native-cpp/bin/
+native-mac/build/
+native-mac/bin/
 
 # Backups and temporary files
 *.json
