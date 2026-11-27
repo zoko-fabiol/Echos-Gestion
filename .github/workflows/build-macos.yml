@@ -38,8 +38,7 @@ jobs:
       - name: Verify Xcode & Command Line Tools
         run: |
           clang++ --version
-          hdiutil help >/dev/null
-          iconutil --help >/dev/null
+          command -v hdiutil iconutil sips codesign ditto
 
       - name: Build Web App & macOS Universal DMG
         env:
